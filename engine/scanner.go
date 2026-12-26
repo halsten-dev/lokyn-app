@@ -22,6 +22,10 @@ type Location struct {
 	// Context holds the headers of the enclosing blocks, outermost first. It
 	// does not depend on line numbers, comments, formatting or the blocks' bodies.
 	Context []string
+	// Origin holds, for the identifiers of an expression, where their values come
+	// from: the declaration and assignments of each. An identifier without a known
+	// one has no entry, and neither do keys. It ignores what Context ignores.
+	Origin []string
 }
 
 // BrokenFile is a file or folder that could not be read or parsed.

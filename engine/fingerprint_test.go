@@ -111,6 +111,120 @@ func TestStatusAfterTypeScriptChanges(t *testing.T) {
 	}
 }
 
+// errBlocks gives blocks with the same header, one for each value of msg.
+func errBlocks(values ...string) string {
+	var blocks []string
+	for _, value := range values {
+		blocks = append(blocks, "if err != nil { msg := "+value+"; lokyn.L(msg) }\n")
+	}
+	return goLoops(blocks...)
+}
+
+func TestStatusOfBlocksWithTheSameHeader(t *testing.T) {
+	const linked, review, unresolved = VariableLinked, VariableReview, VariableUnresolved
+	inBlocks := func(header, end string, values ...string) string {
+		var blocks []string
+		for _, value := range values {
+			blocks = append(blocks, header+" { msg := "+value+"; lokyn.L(msg) }"+end+"\n")
+		}
+		return goLoops(blocks...)
+	}
+	for _, tc := range []struct {
+		name          string
+		before, after string
+		want          []VariableStatus
+	}{
+		{"swapped", errBlocks("a(err)", "b(err)"), errBlocks("b(err)", "a(err)"), []VariableStatus{review, review}},
+		{"first deleted, another added last", errBlocks("a(err)", "b(err)"), errBlocks("b(err)", "c(err)"),
+			[]VariableStatus{review, review}},
+		{"new one above, old one silent", errBlocks("a(err)"),
+			strings.Replace(errBlocks("c(err)", "a(err)"), "a(err); lokyn.L(msg)", "a(err); g(msg)", 1),
+			[]VariableStatus{review}},
+		{"another one below", errBlocks("a(err)", "b(err)"), errBlocks("a(err)", "b(err)", "c(err)"),
+			[]VariableStatus{linked, linked, unresolved}},
+		{"another value", errBlocks("a(err)"), errBlocks("b(err)"), []VariableStatus{review}},
+		{"deferred functions swapped", inBlocks("defer func()", "()", "a()", "b()"), inBlocks("defer func()", "()", "b()", "a()"),
+			[]VariableStatus{review, review}},
+		{"bare blocks swapped", inBlocks("", "", "a()", "b()"), inBlocks("", "", "b()", "a()"),
+			[]VariableStatus{review, review}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := linkEach(t, scanVars(t, "a.go", tc.before))
+			requireStatuses(t, project, scanVars(t, "a.go", tc.after), tc.want...)
+		})
+	}
+
+	// In TypeScript all these blocks share one expression.
+	ts := func(values ...string) string {
+		source := "function f(err) {\n"
+		for _, value := range values {
+			source += "  if (err) { const msg = " + value + "; t(msg); }\n"
+		}
+		return source + "}\n"
+	}
+	project := linkEach(t, scanVars(t, "a.ts", ts("a(err)")))
+	requireStatuses(t, project, scanVars(t, "a.ts", ts("b(err)")), VariableReview)
+	requireStatuses(t, project, scanVars(t, "a.ts", strings.Replace(ts("c(err)", "a(err)"), "a(err); t(msg)", "a(err); g(msg)", 1)), VariableReview)
+	project = linkEach(t, scanVars(t, "a.ts", ts("a(err)", "b(err)")))
+	requireStatuses(t, project, scanVars(t, "a.ts", ts("b(err)", "c(err)")), VariableReview)
+	// Swapped, they are still the same uses of the one expression.
+	requireStatuses(t, project, scanVars(t, "a.ts", ts("b(err)", "a(err)")), VariableLinked)
+}
+
+func TestDropStaleFingerprints(t *testing.T) {
+	const loop = "for _, s := range a { lokyn.L(s) }\n"
+	const block = "if err != nil { msg := a(err); lokyn.L(msg) }\n"
+	for _, twin := range []string{loop, block} {
+		project := linkEach(t, scanVars(t, "a.go", goLoops(twin, twin)))
+		one := scanVars(t, "a.go", goLoops(twin))
+		project.DropStaleFingerprints(one)
+		requireStatuses(t, project, one, VariableReview)
+		if err := project.LinkVariable(one[0], one, Keys{"k1"}); err != nil {
+			t.Fatal(err)
+		}
+		requireStatuses(t, project, scanVars(t, "a.go", goLoops(twin, twin)), VariableReview, VariableReview)
+	}
+
+	// The only block is deleted, and later written again.
+	vars := scanVars(t, "a.go", goLoops(block, loop))
+	project := linkEach(t, vars)
+	project.IgnoreVariable(vars[1], vars)
+	project.DropStaleFingerprints(vars)
+	requireStatuses(t, project, vars, VariableLinked, VariableIgnored)
+	project.DropStaleFingerprints(nil)
+	if len(project.VarsKeysLink) != 2 || !project.VarsIgnored[vars[1].Var] {
+		t.Fatalf("decisions were dropped: %+v", project)
+	}
+	requireStatuses(t, project, vars, VariableReview, VariableReview)
+}
+
+// These edits exchange or replace code without a trace that the fingerprint has.
+// The test only records them: detecting one would be an improvement.
+func TestStatusKnownLimits(t *testing.T) {
+	field := func(value string) string {
+		return "if err != nil { var m T; m.text = " + value + "; lokyn.L(m.text) }\n"
+	}
+	pointer := func(value string) string {
+		return "if err != nil { var s string; read(" + value + ", &s); lokyn.L(s) }\n"
+	}
+	inner := func(value string) string {
+		return "if err != nil { s := func() string { return " + value + " }(); lokyn.L(s) }\n"
+	}
+	for name, pair := range map[string][2]string{
+		"twins whose other code differs": {
+			goLoops("for _, s := range a { g(); lokyn.L(s) }\n", "for _, s := range a { h(); lokyn.L(s) }\n"),
+			goLoops("for _, s := range a { h(); lokyn.L(s) }\n", "for _, s := range a { g(); lokyn.L(s) }\n")},
+		"value set through a field":    {goLoops(field("a"), field("b")), goLoops(field("b"), field("a"))},
+		"value set through a pointer":  {goLoops(pointer("a"), pointer("b")), goLoops(pointer("b"), pointer("a"))},
+		"value from a function's body": {goLoops(inner("a"), inner("b")), goLoops(inner("b"), inner("a"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := linkEach(t, scanVars(t, "a.go", pair[0]))
+			requireStatuses(t, project, scanVars(t, "a.go", pair[1]), VariableLinked, VariableLinked)
+		})
+	}
+}
+
 func TestStatusOfOtherFilesIsIndependent(t *testing.T) {
 	before := scanSources(t, map[string]string{"a.go": goLoops(loopA)}).Vars
 	project := linkEach(t, before)

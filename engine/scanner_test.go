@@ -248,8 +248,8 @@ func TestVarUsesListsEveryUse(t *testing.T) {
 		"a.ts": "function a(status){ t(status) }\nfunction b(status){ t(status) }\n",
 	})
 	want := []Location{
-		{"a.ts", 1, 23, []string{"function a(status)"}},
-		{"a.ts", 2, 23, []string{"function b(status)"}},
+		{"a.ts", 1, 23, []string{"function a(status)"}, nil},
+		{"a.ts", 2, 23, []string{"function b(status)"}, nil},
 	}
 	if len(result.Vars) != 1 || !reflect.DeepEqual(result.Vars[0].Uses, want) {
 		t.Fatalf("vars = %+v, want uses %+v", result.Vars, want)

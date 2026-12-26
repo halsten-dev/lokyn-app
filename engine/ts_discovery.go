@@ -44,7 +44,6 @@ type scanFrame struct {
 // a single pass.
 type typeScriptFile struct {
 	keys *DiscoveredKeys
-	vars *DiscoveredVars
 	file string
 	src  []byte
 	jsx  bool
@@ -55,6 +54,7 @@ type typeScriptFile struct {
 	word   []byte // The identifier just read, if prev ends it.
 
 	headers headerTracker
+	uses    []expressionUse
 	read    int // Just past the first byte of the last token in the headers.
 
 	closed map[int]bool // The elements with a closing tag, once needed; see isClosed.
@@ -66,8 +66,17 @@ type typeScriptFile struct {
 	lineOffset int
 }
 
+// expressionUse is a use of an expression whose origins are known only once the
+// whole file is read: a declaration can follow.
+type expressionUse struct {
+	expression string
+	plural     bool
+	location   Location
+	variables  []*tsVariable
+}
+
 func discoverTypeScript(keys *DiscoveredKeys, vars *DiscoveredVars, file string, src []byte) {
-	f := typeScriptFile{keys: keys, vars: vars, file: file, src: src, jsx: strings.HasSuffix(file, ".tsx"), line: 1}
+	f := typeScriptFile{keys: keys, file: file, src: src, jsx: strings.HasSuffix(file, ".tsx"), line: 1}
 	for i := 0; i < len(src); {
 		switch f.mode() {
 		case jsxTag:
@@ -77,6 +86,14 @@ func discoverTypeScript(keys *DiscoveredKeys, vars *DiscoveredVars, file string,
 		default:
 			i = f.codeToken(i)
 		}
+	}
+	f.headers.finish()
+	for _, use := range f.uses {
+		use.location.Origin = tsOrigins(use.variables)
+		appendDiscoveredVar(vars, DiscoveredVar{
+			Var: Var(file + ":" + use.expression), Expression: use.expression,
+			File: file, Line: use.location.Line, IsPlural: use.plural, Uses: []Location{use.location},
+		})
 	}
 }
 
@@ -281,12 +298,10 @@ func (f *typeScriptFile) call(i int, plural bool) {
 	if f.literalKey(argument, plural) {
 		return
 	}
-	expression := string(bytes.TrimSpace(f.src[argument:expressionEnd(f.src, argument)]))
-	if expression != "" {
-		use := f.location(argument)
-		appendDiscoveredVar(f.vars, DiscoveredVar{
-			Var: Var(f.file + ":" + expression), Expression: expression,
-			File: f.file, Line: use.Line, IsPlural: plural, Uses: []Location{use},
+	expression := bytes.TrimSpace(f.src[argument:expressionEnd(f.src, argument)])
+	if len(expression) > 0 {
+		f.uses = append(f.uses, expressionUse{
+			string(expression), plural, f.location(argument), f.headers.origins.use(expression),
 		})
 	}
 }

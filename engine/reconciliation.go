@@ -107,6 +107,21 @@ func (p *Project) ResetVariable(variable Var) {
 	delete(p.VarsFingerprint, variable)
 }
 
+// DropStaleFingerprints forgets the code that decisions about expressions missing
+// from vars were made for. Their keys and ignore decisions stay, but an expression
+// that gets one of these IDs later is to review instead of settled.
+//
+// Call it after every complete scan, one without broken files, and never after
+// another: the expressions of a broken file would all have to be reviewed again.
+// LinkVariable and IgnoreVariable cannot tell, so they do not call it.
+func (p *Project) DropStaleFingerprints(vars DiscoveredVars) {
+	found := make(map[Var]bool, len(vars))
+	for i := range vars {
+		found[vars[i].Var] = true
+	}
+	maps.DeleteFunc(p.VarsFingerprint, func(variable Var, _ string) bool { return !found[variable] })
+}
+
 // ActiveLinks returns the keys that linked expressions and those to review keep
 // alive. Links of expressions that are gone stay stored, but activate nothing.
 func (p Project) ActiveLinks(vars DiscoveredVars) DiscoveredKeys {

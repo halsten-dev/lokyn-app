@@ -31,6 +31,11 @@ type statement struct {
 	// 0: the heads of if, else, for and while, a condition's operator, an arrow.
 	// headEnd is the same for the heads alone, which hold for the whole statement.
 	condition, headEnd int
+
+	// parens is what the last "(…)" holds, and parensLevel how many brackets are
+	// open around it. They can be the parameters of the function that follows.
+	parens      span
+	parensLevel int
 }
 
 type openBracket struct {
@@ -73,6 +78,7 @@ type headerTracker struct {
 	ternaries []ternary
 	siblings  []span // What the headers of the code being read leave out.
 	ifHead    []byte // The conditions of the statement that just ended, for its else.
+	origins   originTracker
 }
 
 // objectWords are followed by an object, pattern or type rather than a block.
@@ -154,6 +160,7 @@ func (h *headerTracker) endStatement() {
 	}
 	h.ifHead = append(h.ifHead[:0], h.text[h.start:max(h.start, h.ifEnd)]...)
 	h.leave(h.start)
+	h.noteStatement()
 	switch top := h.top(); {
 	case h.inStatements():
 		h.truncate(top.inner)
@@ -171,6 +178,7 @@ func (h *headerTracker) endStatement() {
 // before it, unless that one has none: then both lead to the same statements.
 func (h *headerTracker) startLabel() {
 	if label := h.top(); label.kind == labelBrace {
+		h.origins.leave(label.start)
 		h.braces = h.braces[:len(h.braces)-1]
 		if label.used {
 			h.truncate(label.start)
@@ -180,8 +188,23 @@ func (h *headerTracker) startLabel() {
 	h.isCase = true
 }
 
-// leave forgets the ternaries and siblings of the code read since from.
+// noteStatement looks for declarations and assignments in the statement that ends.
+func (h *headerTracker) noteStatement() {
+	if h.inStatements() && len(h.text) > h.start {
+		h.origins.statement(h.text[h.start:])
+	}
+}
+
+// finish ends the file.
+func (h *headerTracker) finish() {
+	h.origins.leave(h.start)
+	h.noteStatement()
+	h.origins.leave(-2)
+}
+
+// leave forgets the ternaries, siblings and scopes of the code read since from.
 func (h *headerTracker) leave(from int) {
+	h.origins.leave(from)
 	for len(h.ternaries) > 0 && h.ternaries[len(h.ternaries)-1].at > from {
 		h.ternaries = h.ternaries[:len(h.ternaries)-1]
 	}
@@ -227,7 +250,36 @@ func (h *headerTracker) open(kind braceKind) {
 
 func (h *headerTracker) enter(kind braceKind, at int) {
 	h.braces = append(h.braces, openBrace{statement: h.statement, kind: kind, at: at, inner: len(h.text), brackets: len(h.brackets)})
+	if kind == blockBrace || kind == labelBrace {
+		h.origins.enter(len(h.text))
+		if kind == blockBrace && !bytes.HasSuffix(h.text[:at], []byte("=>")) { // An arrow has its own scope.
+			h.origins.parameters(h.parameters())
+		}
+	}
 	h.statement = statement{start: len(h.text)}
+}
+
+// parameters returns the last "(…)", unless it belongs to a call in brackets that
+// are closed by now or to a statement such as if.
+func (h *headerTracker) parameters() []byte {
+	if h.parens.to == 0 || h.parensLevel != len(h.brackets) || h.parens.to > len(h.text) {
+		return nil
+	}
+	before := bytes.TrimRight(h.text[h.start:h.parens.from-1], " ")
+	start := len(before)
+	for start > 0 && isIdentifierByte(before[start-1]) {
+		start--
+	}
+	switch string(before[start:]) {
+	case "if", "for", "await", "while", "switch":
+		return nil
+	}
+	return h.text[h.parens.from:h.parens.to]
+}
+
+// closedParens notes the "(…)" that ends the text and holds what follows from.
+func (h *headerTracker) closedParens(from int) {
+	h.parens, h.parensLevel = span{from, len(h.text) - 1}, len(h.brackets)
 }
 
 // openCode enters a brace found in code after the byte prev and, if prev ends
@@ -255,6 +307,10 @@ func (h *headerTracker) openCode(prev byte, word []byte) {
 
 // close leaves the innermost brace.
 func (h *headerTracker) close() {
+	if len(h.braces) > 0 {
+		h.origins.leave(h.start)
+		h.noteStatement() // The last one can go without a semicolon.
+	}
 	if h.top().kind == labelBrace {
 		h.closeBrackets(h.top().brackets)
 		h.braces = h.braces[:len(h.braces)-1]
@@ -279,6 +335,7 @@ func (h *headerTracker) close() {
 		h.truncate(brace.inner)
 		h.text = append(h.text, '}')
 	default:
+		h.truncate(brace.inner)
 		h.endStatement()
 	}
 }
@@ -337,8 +394,10 @@ func (h *headerTracker) punctuation(c byte, word []byte, after []byte) {
 			h.closeBrackets(len(h.brackets) - 1)
 			if next == ':' || bytes.HasPrefix(after, []byte("=>")) {
 				// They were an arrow function's parameters after all.
-				h.text = slices.Insert(h.text, min(at+len(" "), len(h.text)), '(')
+				at = min(at+len(" "), len(h.text))
+				h.text = slices.Insert(h.text, at, '(')
 				h.text = append(h.text, ')')
+				h.closedParens(at + 1)
 			}
 			return
 		}
@@ -359,8 +418,16 @@ func (h *headerTracker) punctuation(c byte, word []byte, after []byte) {
 		}
 	case ')', ']':
 		if h.inBrackets() {
+			from := h.brackets[len(h.brackets)-1].at
 			h.closeBrackets(len(h.brackets) - 1)
+			if c == ')' && from < len(h.text) {
+				h.closedParens(from)
+			}
 			if h.control && !h.inBrackets() {
+				if !h.isIf && from < len(h.text) { // The variables of a for.
+					h.origins.enter(len(h.text))
+					h.origins.declarations(h.text[from : len(h.text)-1])
+				}
 				h.headEnd, h.condition = len(h.text), len(h.text)
 				if h.isIf {
 					h.ifEnd = len(h.text)
@@ -385,7 +452,13 @@ func (h *headerTracker) punctuation(c byte, word []byte, after []byte) {
 		}
 	case '>':
 		if last == '=' {
-			h.arrow()
+			single := h.arrow()
+			h.origins.enter(len(h.text))
+			if single == "" {
+				h.origins.parameters(h.parameters())
+			} else {
+				h.origins.declare(single, "")
+			}
 			h.condition = len(h.text)
 		} else if !h.inBrackets() && h.angles > 0 {
 			h.angles--
@@ -460,8 +533,9 @@ func (h *headerTracker) colon() bool {
 	return false
 }
 
-// arrow adds the parentheses that a single parameter can go without.
-func (h *headerTracker) arrow() {
+// arrow adds the parentheses that a single parameter can go without, and returns
+// that parameter.
+func (h *headerTracker) arrow() string {
 	end := len(bytes.TrimRight(h.text[:len(h.text)-len("=>")], " "))
 	start := end
 	for start > h.start && isIdentifierByte(h.text[start-1]) {
@@ -469,8 +543,13 @@ func (h *headerTracker) arrow() {
 	}
 	if start < end {
 		parameter := string(h.text[start:end])
+		before := bytes.TrimRight(h.text[:start], " ")
 		h.text = append(h.text[:start], "("+parameter+") =>"...)
+		if !bytes.HasSuffix(before, []byte("):")) { // Else it is the type of the result.
+			return parameter
+		}
 	}
+	return ""
 }
 
 func (h *headerTracker) word(word []byte) {

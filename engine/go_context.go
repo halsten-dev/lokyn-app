@@ -166,9 +166,7 @@ func (b *goBlock) header() string {
 	case *ast.ForStmt:
 		return printHeader(&ast.ForStmt{Init: n.Init, Cond: n.Cond, Post: n.Post, Body: empty})
 	case *ast.RangeStmt:
-		statement := *n
-		statement.Body = empty
-		return printHeader(&statement)
+		return printRangeHeader(n)
 	case *ast.SwitchStmt:
 		return printHeader(&ast.SwitchStmt{Init: n.Init, Tag: n.Tag, Body: empty})
 	case *ast.TypeSwitchStmt:
@@ -181,6 +179,12 @@ func (b *goBlock) header() string {
 		return strings.TrimSuffix(printGo(&ast.CommClause{Comm: n.Comm}), ":")
 	}
 	return ""
+}
+
+func printRangeHeader(statement *ast.RangeStmt) string {
+	header := *statement
+	header.Body = &ast.BlockStmt{}
+	return printHeader(&header)
 }
 
 // printHeader prints a statement whose body is empty, without that body.

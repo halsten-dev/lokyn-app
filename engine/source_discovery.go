@@ -191,6 +191,13 @@ func (s *goSource) discover(keys *DiscoveredKeys, vars *DiscoveredVars) {
 		_, _ = s.Import(p.path) // Fails only for a cycle, which cannot start here.
 	}
 
+	origins := newGoOrigins()
+	for _, p := range s.ordered {
+		for _, file := range p.files {
+			origins.add(file, p.info)
+		}
+	}
+
 	var direct []sourceCall
 	callers := make(map[*types.Func][]sourceCall)
 	for _, p := range s.ordered {
@@ -254,10 +261,12 @@ func (s *goSource) discover(keys *DiscoveredKeys, vars *DiscoveredVars) {
 		file := relativeSourcePath(s.root, position.Filename)
 		scope := expressionScope(expr, context)
 		id, _ := json.Marshal([]string{file, scope, text.String()})
+		use := s.location(expr, context)
+		use.Origin = origins.of(expr, context.info)
 		appendDiscoveredVar(vars, DiscoveredVar{
 			Var: Var(id), Expression: text.String(), File: file,
 			Scope: scope, Line: position.Line, IsPlural: plural,
-			Uses: []Location{s.location(expr, context)},
+			Uses: []Location{use},
 		})
 	}
 	for _, call := range direct {
