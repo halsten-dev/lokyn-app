@@ -146,12 +146,28 @@ func (l LeftOut) String() string {
 			if t.IsPlural {
 				text += fmt.Sprintf(" / %q", t.OtherValue)
 			}
+			for _, name := range slices.Sorted(maps.Keys(t.Extra)) {
+				text += fmt.Sprintf(" / %s %q", name, t.Extra[name])
+			}
 		}
 		return text
 	case l.Var != "":
 		return fmt.Sprintf("removal of the link of %s", l.Var)
 	}
 	return fmt.Sprintf("removal of key %q", l.Key)
+}
+
+// clone returns a copy that shares nothing with l.
+func (l LeftOut) clone() LeftOut {
+	if l.RenamedFrom != nil {
+		from := *l.RenamedFrom
+		l.RenamedFrom = &from
+	}
+	l.Texts = slices.Clone(l.Texts)
+	for i := range l.Texts {
+		l.Texts[i].Extra = maps.Clone(l.Texts[i].Extra)
+	}
+	return l
 }
 
 func (e edits) empty() bool { return len(e.Keys) == 0 && len(e.Links) == 0 }

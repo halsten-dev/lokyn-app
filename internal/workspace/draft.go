@@ -254,7 +254,11 @@ func (w *Workspace) LeftOut() []LeftOut {
 	if w.draft.leftOut == nil {
 		return nil
 	}
-	return slices.Clone(*w.draft.leftOut)
+	left := make([]LeftOut, len(*w.draft.leftOut))
+	for i, l := range *w.draft.leftOut {
+		left[i] = l.clone()
+	}
+	return left
 }
 
 // carry brings back the texts that came along to a folder without files, for the

@@ -599,3 +599,31 @@ func TestLeftOutRenameAndNewerEdits(t *testing.T) {
 		}
 	})
 }
+
+func TestLeftOutIsACopyWithEveryForm(t *testing.T) {
+	root := newProject(t, files{"a.go": source(`lokyn.P("` + corrected + `", 2)`),
+		"tr/fr.json": `{"` + typo + `": {"one": "Un", "few": "Peu", "other": "Autres"}}`})
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.ConfirmRename(typo, corrected))
+	flush(t, w)
+	write(t, root, files{"tr/fr.json": `{"` + typo + `": {"one": "Un", "few": "Peu", "other": "Autres"}, "` +
+		corrected + `": {"one": "out", "few": "out", "other": "out"}}`})
+	w = crash(t, w)
+	err := w.RestoreDraft()
+	requireError(t, err, ErrDraftIncomplete)
+	if !strings.Contains(err.Error(), `few "Peu"`) {
+		t.Errorf("error %q lacks the form few", err)
+	}
+
+	left := w.LeftOut()
+	if len(left) != 1 || len(left[0].Texts) != 1 {
+		t.Fatalf("left out %+v", left)
+	}
+	left[0].Texts[0].Extra["few"] = "changed"
+	left[0].Texts[0].OneValue = "changed"
+	*left[0].RenamedFrom = "changed"
+	again := w.LeftOut()[0]
+	if text := again.Texts[0]; text.Extra["few"] != "Peu" || text.OneValue != "Un" || *again.RenamedFrom != typo {
+		t.Errorf("a change of the result reached the workspace: %v", again)
+	}
+}
