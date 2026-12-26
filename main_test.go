@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -40,5 +41,24 @@ func TestStateDir(t *testing.T) {
 		if got := stateDir(c.system, config); got != c.want {
 			t.Errorf("%+v: got %q", c, got)
 		}
+	}
+}
+
+// Closing the window and quitting go the same way, whichever comes first.
+func TestEnding(t *testing.T) {
+	var asked []func()
+	e := ending{leave: func(then func()) { asked = append(asked, then) }}
+	var log []string
+	quit := func() { log = append(log, "quit") }
+	if e.may(quit) || e.may(quit) {
+		t.Fatal("quitting before the project is left")
+	}
+	// The user stays, and later leaves.
+	if e.may(quit) || len(asked) != 3 || len(log) != 0 {
+		t.Fatalf("asked %d times, %q", len(asked), log)
+	}
+	asked[2]()
+	if !slices.Equal(log, []string{"quit"}) || !e.may(quit) || len(asked) != 3 {
+		t.Errorf("%q, asked %d times", log, len(asked))
 	}
 }

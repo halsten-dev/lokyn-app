@@ -14,31 +14,38 @@ type leaveQuestion struct {
 	name    string // Of the project.
 	err     error  // Why the edits cannot be saved for later.
 	created string // The folder of a project that was created just before, or empty.
-	then    func() // What the user wanted to leave for, or nil.
+	purpose purpose
+}
+
+// purpose is what the user leaves a project for. It is dropped if the user asks for
+// another project meanwhile.
+type purpose struct {
+	then func() // To be called on another goroutine, or nil.
+	open string // The folder of a project to open, or empty.
 }
 
 // LeaveThen closes the open project, if any, and then calls then on another goroutine.
 // Edits that are not exported stay in the recovery draft. If they cannot be saved there,
 // the project stays open and the user is asked; only the button in that question gives
-// them up. While a project is being left already, the call is ignored. It returns at
-// once.
+// them up. While a project is being left already, the call is ignored. If another project
+// is requested meanwhile, that counts and then is not called. It returns at once.
 func (a *App) LeaveThen(then func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.leaves > 0 {
 		return // Such as a double click. It must not count as an answer.
 	}
-	a.beginLeave()
-	go func() { _ = a.leaveNow(nil, then) }()
+	n := a.beginLeave()
+	go func() { _ = a.leaveNow(n, nil, purpose{then: then}) }()
 }
 
 // Leave is LeaveThen for the end of the app: it waits until the project is closed, also
 // if it is being left already. Not to be called on the UI thread.
 func (a *App) Leave() error {
 	a.mu.Lock()
-	a.beginLeave()
+	n := a.beginLeave()
 	a.mu.Unlock()
-	return a.leaveNow(nil, nil)
+	return a.leaveNow(n, nil, purpose{})
 }
 
 // leaveAnyway is the answer to the question, and the only way to lose edits.
@@ -49,19 +56,20 @@ func (a *App) leaveAnyway() {
 	if q == nil || a.leaves > 0 {
 		return
 	}
-	a.beginLeave()
-	go func() { _ = a.leaveNow(q.session, q.then) }()
+	n := a.beginLeave()
+	go func() { _ = a.leaveNow(n, q.session, q.purpose) }()
 }
 
 // beginLeave drops a project that is just being opened, and shows that the open one is
-// being closed. Called with mu. leaveNow has to follow.
-func (a *App) beginLeave() {
+// being closed. Called with mu. leaveNow has to follow, with the result.
+func (a *App) beginLeave() int {
 	a.leaves++
 	a.opening++
 	a.waiting, a.next = false, ""
 	a.problem.Set("")
 	a.askLeave(nil)
 	a.showClosing()
+	return a.opening
 }
 
 // showClosing is called with mu.
@@ -72,21 +80,28 @@ func (a *App) showClosing() {
 	}
 }
 
-func (a *App) leaveNow(force *session, then func()) error {
+func (a *App) leaveNow(n int, force *session, p purpose) error {
 	a.switching.Lock()
 	s := a.current()
 	err := a.leave(force)
 	a.switching.Unlock()
 
 	a.mu.Lock()
-	if err != nil {
-		a.askLeave(&leaveQuestion{session: s, name: filepath.Base(s.root), err: err, then: then})
+	newest := a.opening == n
+	if !newest {
+		p = purpose{}
+	}
+	switch {
+	case err != nil && !a.waiting: // Otherwise adopt asks, for the newer request.
+		a.askLeave(&leaveQuestion{session: s, name: filepath.Base(s.root), err: err, purpose: p})
+	case err == nil && p.open != "":
+		a.openLocked(p.open) // With the same lock, so that no newer request gets lost.
 	}
 	a.leaves--
 	a.settle()
 	a.mu.Unlock()
-	if err == nil && then != nil {
-		then()
+	if err == nil && p.then != nil {
+		p.then()
 	}
 	return err
 }

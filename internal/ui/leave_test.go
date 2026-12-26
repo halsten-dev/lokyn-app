@@ -224,3 +224,69 @@ func TestNoFolderForDrafts(t *testing.T) {
 	x.click("leave-anyway")
 	x.waitOn("open")
 }
+
+// leaving reports whether a project is being left.
+func (a *App) leaving() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.leaves > 0
+}
+
+func TestNewerRequestDuringLeaveAnyway(t *testing.T) {
+	a, x, _ := unsaved(t)
+	var older atomic.Int32
+	open := a.openWorkspace
+	a.openWorkspace = func(dir string, o workspace.Options) (*workspace.Workspace, error) {
+		if filepath.Base(dir) == "older" {
+			older.Add(1)
+		}
+		return open(dir, o)
+	}
+	a.OpenProject(newProject(t, "older"))
+	x.waitOn("leave-anyway")
+	release := hold(t, a.current())
+	x.click("leave-anyway")
+	a.OpenProject(newProject(t, "newest"))
+	release()
+	x.wait(func() bool { return x.on("project-name") && !a.leaving() })
+	if name := x.find("project-name").Text; name != "newest" || older.Load() != 1 {
+		t.Errorf("project %q, older was opened %d times", name, older.Load())
+	}
+}
+
+func TestNewerRequestWhileClosing(t *testing.T) {
+	c := testConfig(t)
+	c.Path = newProject(t, "shop")
+	a, x := start(t, c)
+	x.waitOn("project-name")
+	var closed atomic.Int32
+	end := func() { closed.Add(1) }
+	release := hold(t, a.current())
+	a.LeaveThen(end)
+	a.OpenProject(newProject(t, "newest"))
+	release()
+	x.waitProject("newest")
+	if closed.Load() != 0 {
+		t.Error("the window is closed")
+	}
+	a.LeaveThen(end)
+	x.wait(func() bool { return closed.Load() == 1 })
+}
+
+func TestNoQuestionWhileOpening(t *testing.T) {
+	a, x, _ := unsaved(t)
+	gate := make(chan struct{})
+	slowOpen(map[string]chan struct{}{"newest": gate}, func(string, *workspace.Workspace) {})(a)
+	release := hold(t, a.current())
+	x.click("back")
+	a.OpenProject(newProject(t, "newest"))
+	release()
+	x.wait(func() bool { return !a.leaving() })
+	if x.on("leave-anyway") || !x.sees("Opening newest") {
+		t.Error("an outdated question is shown")
+	}
+	close(gate)
+	x.waitOn("leave-anyway") // This one is about the newest request.
+	x.click("leave-anyway")
+	x.waitProject("newest")
+}

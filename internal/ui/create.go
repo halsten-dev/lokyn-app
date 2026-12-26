@@ -102,7 +102,9 @@ func (a *App) createProject() {
 		return
 	}
 	// It cannot be cancelled, since the project may exist already.
+	a.mu.Lock()
 	n := a.begin(lokyn.L("Creating the project…"), false)
+	a.mu.Unlock()
 	go func() {
 		w, err := workspace.Create(folder, export, languages, a.options())
 		if err != nil {

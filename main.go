@@ -49,6 +49,7 @@ func main() {
 			AttachToWindow(win.Load()).PromptForSingleSelection()
 	}
 	content := ui.New(c)
+	end := ending{leave: content.LeaveThen}
 	app = application.New(application.Options{
 		Name: "Lokyn",
 		Mac:  application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
@@ -65,7 +66,9 @@ func main() {
 				}
 			},
 		},
-		// Also for the ways to quit that do not close the window first.
+		// For the ways to quit that do not close the window first.
+		ShouldQuit: func() bool { return end.may(func() { app.Quit() }) },
+		// If another project was opened in the last moment.
 		OnShutdown: func() { _ = content.Leave() },
 	})
 	w := app.Window.NewFluidUIWindow(application.FluidUIWindowOptions{
@@ -74,20 +77,33 @@ func main() {
 	})
 	win.Store(w)
 
-	var left atomic.Bool
 	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if left.Load() {
-			return
+		if !end.may(w.Close) {
+			e.Cancel()
 		}
-		e.Cancel()
-		content.LeaveThen(func() {
-			left.Store(true)
-			w.Close()
-		})
 	})
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// ending lets the app end only after the open project is left.
+type ending struct {
+	leave func(then func()) // Returns at once, and calls then unless the user stays.
+	left  atomic.Bool
+}
+
+// may reports whether the app may end now. If not, it leaves the project and then calls
+// again, which has to ask once more. It does not wait, since the UI thread asks.
+func (e *ending) may(again func()) bool {
+	if e.left.Load() {
+		return true
+	}
+	e.leave(func() {
+		e.left.Store(true)
+		again()
+	})
+	return false
 }
 
 // folderArg returns the folder among the arguments of a start in the folder cwd as an

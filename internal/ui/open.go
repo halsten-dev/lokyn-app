@@ -17,6 +17,13 @@ import (
 // to create one there. It returns at once. If it is called again meanwhile, only the
 // last call counts. A project that is open stays so until the other one can be shown.
 func (a *App) OpenProject(dir string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.openLocked(dir)
+}
+
+// openLocked is OpenProject with mu held.
+func (a *App) openLocked(dir string) {
 	n := a.begin(fmt.Sprintf(lokyn.L("Opening %s…"), filepath.Base(dir)), true)
 	go func() {
 		root, err := projectFolder(dir)
@@ -92,10 +99,8 @@ func (a *App) current() *session {
 }
 
 // begin starts a request to open a project and makes older ones obsolete. The result
-// identifies it.
+// identifies it. Called with mu.
 func (a *App) begin(what string, cancellable bool) int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.opening++
 	a.waiting, a.next = true, ""
 	a.problem.Set("")
@@ -208,7 +213,7 @@ func (a *App) adopt(n int, w *workspace.Workspace, created string) bool {
 	if err := a.leave(nil); err != nil {
 		a.finish(n, pageWorkspace, func() {
 			a.askLeave(&leaveQuestion{session: before, name: filepath.Base(before.root), err: err, created: created,
-				then: func() { a.OpenProject(root) }})
+				purpose: purpose{open: root}})
 		})
 		return drop()
 	}
