@@ -23,8 +23,15 @@ var (
 	ErrQuota      = errors.New("the DeepL usage limit is reached; raise it in the DeepL account or wait for the next period")
 	// ErrBusy is returned once every retry has failed.
 	ErrBusy = errors.New("DeepL is overloaded or unavailable; try again later")
-	// ErrPlaceholder is about one text only: others can still be translated.
+	// ErrLanguages is about every text between two languages.
+	ErrLanguages = errors.New("DeepL does not translate between these languages; check the languages of the project")
+	// ErrText and ErrPlaceholder are about one text only: others can still be
+	// translated.
+	ErrText        = errors.New("DeepL cannot translate this text; translate it by hand")
 	ErrPlaceholder = errors.New("the translation lost or changed a placeholder; translate the text by hand")
+
+	// errRequest is an answer that does not tell what is wrong with the request.
+	errRequest = errors.New("DeepL refused the request")
 )
 
 const (
@@ -57,12 +64,49 @@ func New(key string) *Client {
 	}}
 }
 
-// Translate translates a text. Its placeholders come back unchanged, or the error is
+// Translate translates a text. Its placeholders, outer white space and line endings
+// come back unchanged. If only this text is the problem, the error is ErrText or
 // ErrPlaceholder.
 func (c *Client) Translate(ctx context.Context, text string, source, target engine.Lang) (string, error) {
-	protected, placeholders := protect(text)
+	core := strings.TrimSpace(text)
+	if core == "" {
+		return text, nil
+	}
+	if !validXML(text) {
+		return "", fmt.Errorf("%w: it has an invisible control character or invalid UTF-8", ErrText)
+	}
+	protected, original := protect(core)
+	answer, err := c.translateXML(ctx, protected, source, target)
+	if errors.Is(err, errRequest) {
+		// DeepL documents no code that tells a refused language from a refused text.
+		// A text that cannot be the problem does, for two characters of the quota.
+		switch _, probe := c.translateXML(ctx, "OK", source, target); {
+		case probe == nil:
+			return "", fmt.Errorf("%w (%v)", ErrText, err)
+		case errors.Is(probe, errRequest):
+			return "", fmt.Errorf("%w (%v)", ErrLanguages, probe)
+		default:
+			return "", probe
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	translated, err := original.restore(answer)
+	if err != nil {
+		return "", err
+	}
+	if translated = strings.TrimSpace(translated); translated == "" {
+		return "", fmt.Errorf("%w: the answer is empty", ErrText)
+	}
+	before, after, _ := strings.Cut(text, core)
+	return before + translated + after, nil
+}
+
+// translateXML sends a text of protect and returns the answer as it is.
+func (c *Client) translateXML(ctx context.Context, text string, source, target engine.Lang) (string, error) {
 	body, err := json.Marshal(map[string]any{
-		"text":                 []string{protected},
+		"text":                 []string{text},
 		"source_lang":          sourceCode(source),
 		"target_lang":          targetCode(target),
 		"preserve_formatting":  true,
@@ -85,10 +129,7 @@ func (c *Client) Translate(ctx context.Context, text string, source, target engi
 	if err := json.Unmarshal(data, &answer); err != nil || len(answer.Translations) != 1 {
 		return "", errors.New("DeepL sent an answer that cannot be read; try again later")
 	}
-	if strings.TrimSpace(answer.Translations[0].Text) == "" {
-		return "", errors.New("DeepL sent an empty translation; try again later")
-	}
-	return restore(answer.Translations[0].Text, placeholders)
+	return answer.Translations[0].Text, nil
 }
 
 // Check tells whether DeepL accepts the key. It uses no quota.
@@ -173,7 +214,7 @@ func (c *Client) statusError(status int, body []byte) error {
 	case 456:
 		return ErrQuota
 	case http.StatusRequestEntityTooLarge:
-		return errors.New("the text is too long for DeepL; translate it by hand")
+		return fmt.Errorf("%w: it is too long", ErrText)
 	}
 	var answer struct {
 		Message string `json:"message"`
@@ -184,7 +225,10 @@ func (c *Client) statusError(status int, body []byte) error {
 	if len(reason) > 200 {
 		reason = append(reason[:200], '…')
 	}
-	return fmt.Errorf("DeepL answered with status %d %q; check the languages of the project and try again", status, string(reason))
+	if status == http.StatusBadRequest {
+		return fmt.Errorf("%w: %q", errRequest, string(reason))
+	}
+	return fmt.Errorf("DeepL answered with status %d %q; check the connection and try again later", status, string(reason))
 }
 
 func (c *Client) hideKey(text string) string {

@@ -21,6 +21,8 @@ type fake struct {
 	mu    sync.Mutex
 	texts []string
 	on    func(ctx context.Context, text string) (string, error)
+	// refused is a target language that the service does not know.
+	refused engine.Lang
 }
 
 func (f *fake) Translate(ctx context.Context, text string, source, target engine.Lang) (string, error) {
@@ -29,6 +31,9 @@ func (f *fake) Translate(ctx context.Context, text string, source, target engine
 	f.mu.Unlock()
 	if source != "en" {
 		return "", fmt.Errorf("source %s", source)
+	}
+	if target == f.refused {
+		return "", fmt.Errorf("wrapped: %w", deepl.ErrLanguages)
 	}
 	if f.on != nil {
 		return f.on(ctx, text)
@@ -212,9 +217,9 @@ func TestTranslateFailures(t *testing.T) {
 	must(t, w.SetText("c", "fr", FormOne, "mine"))
 	result, err = w.TranslateMissing(t.Context(), true, nil)
 	must(t, err)
-	requireResult(t, result, 2, "b")
-	requireTexts(t, w, "b", "en=b fr=")
-	requireTexts(t, w, "c", "en=c fr=mine")
+	requireResult(t, result, 2, "b", "c")
+	requireTexts(t, w, "b", "en= fr=") // Without a translation, the main text stays empty.
+	requireTexts(t, w, "c", "en= fr=mine")
 	requireTexts(t, w, "d", "en=d fr=xd")
 }
 
@@ -472,4 +477,106 @@ func TestTranslateConcurrentUse(t *testing.T) {
 		})
 	}
 	all.Wait()
+}
+
+// Text that the user edits before its turn is as safe as while it is translated.
+func TestTranslateReplaceKeepsEdits(t *testing.T) {
+	w, f, _ := openFake(t, files{
+		"a.go":       source(calls("a", "b", "c", "d")),
+		"tr/en.json": `{"a": "A", "b": "B", "c": "C", "d": "D"}`,
+		"tr/fr.json": `{"a": "1", "b": "2", "c": "3", "d": "4"}`,
+	})
+	r := start(t.Context(), t, w, f, true)
+	r.expect("A")
+	must(t, w.SetText("b", "fr", FormOne, "mine"))
+	must(t, w.SetText("c", "en", FormOne, "new C"))
+	must(t, w.SetText("d", "fr", FormOne, ""))
+	r.answers <- "x"
+	r.expect("new C")
+	r.answers <- "y"
+	must(t, r.finish())
+	requireResult(t, r.result, 2)
+	requireTexts(t, w, "a", "en=A fr=x")
+	requireTexts(t, w, "b", "en=B fr=mine")
+	requireTexts(t, w, "c", "en=new C fr=y")
+	requireTexts(t, w, "d", "en=D fr=")
+}
+
+func TestTranslateFieldEmptiedAgain(t *testing.T) {
+	w, f, _ := openFake(t, files{"a.go": source(calls("a", "b"))})
+	r := start(t.Context(), t, w, f, false)
+	r.expect("a")
+	must(t, w.SetText("b", "fr", FormOne, "mine"))
+	must(t, w.SetText("a", "en", FormOne, "a"))
+	must(t, w.SetText("b", "fr", FormOne, ""))
+	r.answers <- "1"
+	r.expect("b")
+	r.answers <- "2"
+	must(t, r.finish())
+	requireTexts(t, w, "a", "en=a fr=1")
+	requireTexts(t, w, "b", "en=b fr=2")
+}
+
+func TestTranslateRefusedLanguage(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, files{"a.go": source(calls("a", "b", "c"))})
+	project, err := engine.ProjectNew(root, "tr", []string{"en", "en-GB", "fr"})
+	must(t, err)
+	must(t, engine.ProjectSave(&project))
+	w, f := open(t, root), &fake{refused: "en-GB"}
+	w.SetTranslator(f)
+	result, err := w.TranslateMissing(t.Context(), false, nil)
+	requireError(t, err, deepl.ErrLanguages)
+	if !strings.Contains(fmt.Sprint(err), `"en-GB"`) {
+		t.Errorf("error %q does not name the language", err)
+	}
+	requireResult(t, result, 3)
+	f.requireSent(t, "a", "a", "b", "c") // en-GB is tried once.
+	requireTexts(t, w, "a", "en=a en-GB= fr=fr(a)")
+	requireTexts(t, w, "c", "en=c en-GB= fr=fr(c)")
+	w.Undo()
+	if w.Dirty() || w.CanUndo() {
+		t.Error("not one step")
+	}
+
+	// Another failure still stops the job, and does not hide the language.
+	failure := errors.New("no network")
+	f.on = func(context.Context, string) (string, error) { return "", failure }
+	_, err = w.TranslateMissing(t.Context(), false, nil)
+	requireError(t, err, failure)
+	requireError(t, err, deepl.ErrLanguages)
+}
+
+func TestTranslateFailedKeyChangesNothing(t *testing.T) {
+	w, f, _ := openFake(t, files{"a.go": source(calls("a"), `lokyn.P("p", 2)`), "tr/fr.json": `{"a": "x"}`})
+	must(t, w.SetText("a", "fr", FormOne, "y"))
+	w.Undo()
+	failure := errors.New("no network")
+	for _, answer := range []error{failure, deepl.ErrPlaceholder, deepl.ErrText, deepl.ErrLanguages} {
+		f.on = func(context.Context, string) (string, error) { return "", answer }
+		result, err := w.TranslateKey(t.Context(), "p", false)
+		rejected := answer == deepl.ErrPlaceholder || answer == deepl.ErrText
+		if (err == nil) != rejected || (len(result.Rejected) == 1) != rejected {
+			t.Errorf("%v: result %+v, error %v", answer, result, err)
+		}
+		requireTexts(t, w, "p", "en=/ fr=/")
+		if w.Dirty() || !w.CanRedo() {
+			t.Errorf("%v: dirty %v, can redo %v", answer, w.Dirty(), w.CanRedo())
+		}
+	}
+	// One translation is enough.
+	f.on = func(_ context.Context, text string) (string, error) {
+		if len(f.texts) > 5 {
+			return "", failure
+		}
+		return "x", nil
+	}
+	f.texts = make([]string, 4)
+	_, err := w.TranslateKey(t.Context(), "p", false)
+	requireError(t, err, failure)
+	requireTexts(t, w, "p", "en=p/p fr=x/")
+	// So is that none is needed.
+	_, err = w.TranslateKey(t.Context(), "a", false)
+	must(t, err)
+	requireTexts(t, w, "a", "en=a fr=x")
 }

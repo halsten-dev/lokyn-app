@@ -115,7 +115,7 @@ func TestClientLanguages(t *testing.T) {
 }
 
 func TestClientErrors(t *testing.T) {
-	for status, want := range map[int]error{403: ErrKeyRefused, 456: ErrQuota, 400: nil, 413: nil, 302: nil} {
+	for status, want := range map[int]error{403: ErrKeyRefused, 456: ErrQuota, 404: nil, 302: nil} {
 		requests := 0
 		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 			requests++
@@ -132,11 +132,14 @@ func TestClientErrors(t *testing.T) {
 		if requests != 2 {
 			t.Errorf("status %d: %d requests, want no retry", status, requests)
 		}
-		if status == 400 && !strings.Contains(err.Error(), "Bad thing") {
+		if status == 404 && !strings.Contains(err.Error(), "Bad thing") {
 			t.Errorf("error %q lacks the reason that DeepL gives", err)
 		}
+		if strings.Contains(err.Error(), "language") || errors.Is(err, ErrText) {
+			t.Errorf("status %d: misleading error %q", status, err)
+		}
 	}
-	for _, body := range []string{"", "{}", `{"translations": []}`, "<html>", `{"translations": [{"text": " "}]}`} {
+	for _, body := range []string{"", "{}", `{"translations": []}`, "<html>"} {
 		c := serve(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, body) })
 		if text, err := c.Translate(t.Context(), "Hi", "en", "fr"); err == nil {
 			t.Errorf("answer %q gives %q without an error", body, text)
@@ -299,12 +302,11 @@ func TestClientCancel(t *testing.T) {
 }
 
 func TestClientPlaceholders(t *testing.T) {
-	respond := func(w http.ResponseWriter, text string) { answer(w, text) }
 	var change func(string) string
 	var got string
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		got = read(t, r).Text[0]
-		respond(w, change(got))
+		answer(w, change(got))
 	})
 	same := func(s string) string { return s }
 	for text, wantSent := range map[string]string{
@@ -323,13 +325,18 @@ func TestClientPlaceholders(t *testing.T) {
 	const text = "{{.A}} %d of %s & more"
 	for name, tc := range map[string]struct{ answer, want string }{ // Refused if want is empty.
 		"field moved":       {`<x id="1">%d</x> von <x id="2">%s</x> <x id="0">{{.A}}</x> &#39;`, "%d von %s {{.A}} '"},
-		"content changed":   {`<x id="0">{{ .a }}</x><x id="1">% d</x><x id="2"/>`, "{{.A}}%d%s"},
+		"spacing and case":  {`<x id="0">{{ .a }}</x><x id="1">% d</x><x id="2"/>`, "{{.A}}%d%s"},
 		"other entity":      {`<x id="0"/>&nbsp;<x id="1"/><x id="2"/>`, "{{.A}}\u00a0%d%s"},
 		"one missing":       {`<x id="0">{{.A}}</x> <x id="1">%d</x>`, ""},
 		"all missing":       {`{{.A}} %d of %s`, ""},
 		"one twice":         {`<x id="0"/><x id="1"/><x id="2"/><x id="0"/>`, ""},
 		"verbs in disorder": {`<x id="0"/><x id="2"/><x id="1"/>`, ""},
 		"unknown one":       {`<x id="0"/><x id="1"/><x id="2"/><x id="3"/>`, ""},
+		"content changed":   {`<x id="0">{{.B}}</x> <x id="1"/><x id="2"/>`, ""},
+		"words moved in":    {`<x id="0">{{.A}} moved words</x> <x id="1"/><x id="2"/> end`, ""},
+		"not closed":        {`<x id="1"/><x id="2"/><x id="0">{{.A}} all the rest`, ""},
+		"text outside":      {`<x id="0"/><x id="1"/><x id="2"/></r> lost <r>`, ""},
+		"comment":           {`<x id="0"/><x id="1"/><x id="2"/><!-- lost -->`, ""},
 		"other tag":         {`<x id="0"/><x id="1"/><x id="2"/><b>x</b>`, ""},
 		"broken":            {`<x id="0"/><x id="1"/><x id="2"/><`, ""},
 	} {
@@ -353,13 +360,100 @@ func TestClientPlaceholderOrder(t *testing.T) {
 		"{{if .A}} {{end}}": false,
 		"{{.A}} {{end}}":    false,
 	} {
-		_, placeholders := protect(text)
-		if len(placeholders) != 2 {
-			t.Errorf("placeholders of %q = %q", text, placeholders)
+		_, o := protect(text)
+		if len(o.placeholders) != 2 {
+			t.Errorf("placeholders of %q = %q", text, o.placeholders)
 			continue
 		}
-		if _, err := restore(swapped, placeholders); (err == nil) != allowed {
+		if _, err := o.restore(swapped); (err == nil) != allowed {
 			t.Errorf("%q: error %v", text, err)
+		}
+	}
+}
+
+func TestClientKeepsWhiteSpace(t *testing.T) {
+	var got string
+	change := func(s string) string { return s }
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		got = read(t, r).Text[0]
+		answer(w, change(got))
+	})
+	translate := func(text, want string) {
+		t.Helper()
+		if result, err := c.Translate(t.Context(), text, "en", "fr"); err != nil || result != want {
+			t.Errorf("%q gives %q, error %v, want %q", text, result, err, want)
+		}
+	}
+	for _, text := range []string{
+		" a\r\nb\rc \n", "\u00a0a\t", "a\r\n\r\nb", "a\n\rb",
+		"a\rb {{if\r\n.A}}\nc\r\nd{{end}}\r", " {{.A}}\n",
+	} {
+		translate(text, text)
+	}
+	change = func(string) string { return "éléments" }
+	translate(" items\n", " éléments\n")
+	if got != "items" {
+		t.Errorf("sent %q", got)
+	}
+	change = func(string) string { return "  x\r\ny &#13;\nz\n" }
+	translate("a\rb\r\nc", "x\ry \r\nz")
+	translate("a\r\nb", "x\r\ny \r\nz") // More lines than before.
+	translate("a", "x\ny \nz")
+	c.http.Transport = direct(func(http.ResponseWriter, *http.Request) { t.Error("request for a blank text") })
+	translate(" \n", " \n")
+}
+
+// Errors about one text differ from those that every text would get.
+func TestClientErrorsOfOneText(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) { answer(w, " ") })
+	if _, err := c.Translate(t.Context(), "Hi", "en", "fr"); !errors.Is(err, ErrText) {
+		t.Errorf("empty answer: error %v", err)
+	}
+	c = serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(413) })
+	if _, err := c.Translate(t.Context(), "Hi", "en", "fr"); !errors.Is(err, ErrText) {
+		t.Errorf("status 413: error %v", err)
+	}
+	c = serve(t, func(http.ResponseWriter, *http.Request) { t.Error("request for a text that XML cannot hold") })
+	for _, text := range []string{"a\vb", "{{.A\x00}}", "a\xffb", "\x1b[0m"} {
+		_, err := c.Translate(t.Context(), text, "en", "fr")
+		if !errors.Is(err, ErrText) || errors.Is(err, ErrPlaceholder) || !strings.Contains(err.Error(), "character") {
+			t.Errorf("%q: error %v", text, err)
+		}
+	}
+}
+
+// DeepL does not tell what a refused request is about, so the client finds out.
+func TestClientRefusedRequests(t *testing.T) {
+	var refuse func(text string) int
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		s := read(t, r)
+		if s.Source != "EN" || s.Target != "EN-GB" {
+			t.Errorf("sent %+v", s)
+		}
+		if status := refuse(s.Text[0]); status != 200 {
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"message": "Bad thing %s"}`, testKey)
+			return
+		}
+		answer(w, s.Text[0])
+	})
+	for name, tc := range map[string]struct {
+		refuse func(text string) int
+		want   error
+	}{
+		"text":            {func(text string) int { return map[bool]int{true: 400, false: 200}[text == "bad"] }, ErrText},
+		"languages":       {func(string) int { return 400 }, ErrLanguages},
+		"quota meanwhile": {func(text string) int { return map[bool]int{true: 400, false: 456}[text == "bad"] }, ErrQuota},
+	} {
+		refuse = tc.refuse
+		_, err := c.Translate(t.Context(), "bad", "en", "en-GB")
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: error %v, want %v", name, err, tc.want)
+			continue
+		}
+		requireNoKey(t, err.Error())
+		if tc.want != ErrQuota && !strings.Contains(err.Error(), "Bad thing") {
+			t.Errorf("%s: error %q lacks the reason that DeepL gives", name, err)
 		}
 	}
 }

@@ -22,7 +22,8 @@ var (
 type TranslateResult struct {
 	// Translated counts the texts that were filled with a translation.
 	Translated int
-	// Rejected holds the keys with a translation that lost a placeholder.
+	// Rejected holds the keys with a text that the service could not translate, or not
+	// without losing a placeholder.
 	Rejected []engine.Key
 }
 
@@ -50,13 +51,14 @@ func (w *Workspace) WouldReplace(k engine.Key) bool {
 }
 
 // TranslateKey fills the other languages of a key from the main one. An empty main
-// text is first set to the key. Texts that are not empty are kept unless replace is
-// true.
+// text is set to the key as well, unless every translation failed. Texts that are not
+// empty are kept unless replace is true, and those edited during the job always.
 //
 // It is one undo step, made at the end. Until then nothing changes, and other edits
 // are possible. A translation is dropped if its key, type, source or target has
 // changed meanwhile. After an error or once ctx is cancelled, what is already
-// translated is kept.
+// translated is kept. A language that the service refuses is left out, and named in
+// the error at the end.
 func (w *Workspace) TranslateKey(ctx context.Context, k engine.Key, replace bool) (TranslateResult, error) {
 	return w.translate(ctx, replace, nil, func() ([]KeyRow, error) {
 		row, err := w.known(k)
@@ -65,8 +67,8 @@ func (w *Workspace) TranslateKey(ctx context.Context, k engine.Key, replace bool
 }
 
 // TranslateMissing is TranslateKey for every key that is not unused, as one undo
-// step. A lost placeholder does not stop it. progress, which may be nil, is called
-// with the number of keys that are done.
+// step. A text that cannot be translated does not stop it. progress, which may be
+// nil, is called with the number of keys that are done.
 func (w *Workspace) TranslateMissing(ctx context.Context, replace bool, progress func(done, total int)) (TranslateResult, error) {
 	return w.translate(ctx, replace, progress, func() ([]KeyRow, error) {
 		var rows []KeyRow
@@ -98,7 +100,10 @@ type job struct {
 	*Workspace
 	translator Translator
 	replace    bool
+	before     *state // The one that the job started with.
 	fills      map[field]fill
+	refused    []engine.Lang // The target languages that the service refused.
+	refusal    error         // Names them.
 	result     TranslateResult
 }
 
@@ -120,11 +125,11 @@ func (w *Workspace) translate(ctx context.Context, replace bool, progress func(d
 	}
 	for i, row := range rows {
 		if err := j.translateKey(ctx, row); err != nil {
-			return result, err
+			return result, errors.Join(err, j.refusal)
 		}
 		progress(i+1, len(rows))
 	}
-	return result, nil
+	return result, j.refusal
 }
 
 func (w *Workspace) startJob(replace bool, pick func() ([]KeyRow, error)) (*job, []KeyRow, error) {
@@ -144,34 +149,66 @@ func (w *Workspace) startJob(replace bool, pick func() ([]KeyRow, error)) (*job,
 		return nil, nil, err
 	}
 	w.translating = true
-	return &job{Workspace: w, translator: w.options.Translator, replace: replace, fills: make(map[field]fill)}, rows, nil
+	return &job{Workspace: w, translator: w.options.Translator, replace: replace, before: w.current, fills: make(map[field]fill)}, rows, nil
 }
 
 // translateKey requests the translations of a key. was is its state when the job
 // started.
 func (j *job) translateKey(ctx context.Context, was KeyRow) error {
+	var mains []fill
+	needed, translated := false, false
 	for _, f := range j.begin(&was) {
 		if ctx.Err() != nil {
+			j.keep(mains, translated)
 			return fmt.Errorf("translating key %q: %w", was.Key, ctx.Err())
 		}
-		r, source, ok := j.prepare(f, was)
+		r, main, ok := j.prepare(f, was)
+		if main.text != "" {
+			mains = append(mains, main)
+		}
 		if !ok {
 			continue
 		}
-		text, err := j.translator.Translate(ctx, r.source, source, f.lang)
+		needed = true
+		if slices.Contains(j.refused, f.lang) {
+			continue
+		}
+		text, err := j.translator.Translate(ctx, r.source, main.lang, f.lang)
 		switch {
-		case errors.Is(err, deepl.ErrPlaceholder):
+		case errors.Is(err, deepl.ErrLanguages):
+			j.refuse(f.lang, err)
+		case errors.Is(err, deepl.ErrPlaceholder), errors.Is(err, deepl.ErrText),
+			err == nil && strings.TrimSpace(text) == "": // Text is never replaced by nothing.
 			if !slices.Contains(j.result.Rejected, f.key) {
 				j.result.Rejected = append(j.result.Rejected, f.key)
 			}
 		case err != nil:
+			j.keep(mains, translated)
 			return fmt.Errorf("translating key %q to %q: %w", f.key, f.lang, err)
-		case strings.TrimSpace(text) != "": // Text is never replaced by nothing.
+		default:
 			r.text = text
 			j.fills[f] = r
+			translated = true
 		}
 	}
+	j.keep(mains, translated || !needed)
 	return nil
+}
+
+// keep adds the main texts set to the key to the results if wanted: a key whose
+// translations all failed stays as it is.
+func (j *job) keep(mains []fill, wanted bool) {
+	for _, main := range mains {
+		if wanted {
+			j.fills[main.field] = main
+		}
+	}
+}
+
+// refuse leaves a target language out of the rest of the job.
+func (j *job) refuse(lang engine.Lang, err error) {
+	j.refused = append(j.refused, lang)
+	j.refusal = errors.Join(j.refusal, fmt.Errorf("translating to %q: %w", lang, err))
 }
 
 // begin returns the fields of a key whose turn it is, and takes over a type that it
@@ -185,22 +222,23 @@ func (j *job) begin(was *KeyRow) []field {
 	return j.fields(was.Key)
 }
 
-// prepare returns the request for a field as it is now, and the language to
-// translate from. If the main text is empty, it notes to set that to the key.
-func (j *job) prepare(f field, was KeyRow) (fill, engine.Lang, bool) {
+// prepare returns the request for a field as it is now, if one is needed, and a fill
+// of the main language. That has a text if the main text is empty.
+func (j *job) prepare(f field, was KeyRow) (r, main fill, ok bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	main.field = field{f.key, j.project.ManagedLanguages[0], f.form}
 	row, _, ok := j.row(f.key)
 	if !ok || row.Plural != was.Plural || row.Unused && !was.Unused {
-		return fill{}, "", false
+		return r, main, false
 	}
-	main := j.project.ManagedLanguages[0]
-	if own, ok := j.fieldNow(field{f.key, main, f.form}, row); ok && own.old == "" {
-		own.text = string(f.key)
-		j.fills[own.field] = own
+	if now, ok := j.fieldNow(main.field, row); ok && now.old == "" {
+		main = now
+		main.text = string(f.key)
 	}
-	r, ok := j.request(f, row, j.replace)
-	return r, main, ok
+	r, ok = j.request(f, row, j.replace)
+	// A field that the user edited since the job started is theirs.
+	return r, main, ok && r.old == j.before.text(f)
 }
 
 // fields returns every text field that a key can have, also those of the main
