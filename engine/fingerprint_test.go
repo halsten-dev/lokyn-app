@@ -111,6 +111,36 @@ func TestStatusAfterTypeScriptChanges(t *testing.T) {
 	}
 }
 
+// Singular and plural keys differ, so the list was made for one type.
+func TestStatusAfterATypeChange(t *testing.T) {
+	kinds := func(before, singular, plural, after string) []string {
+		return []string{before + singular + after, before + plural + after, before + singular + "; " + plural + after}
+	}
+	for name, sources := range map[string][]string{
+		"a.go": kinds(goHeader+"func f(x string, n int) { ", "lokyn.L(x)", "lokyn.P(x, n)", " }\n"),
+		"a.ts": kinds("function f(x, n) { ", "t(x)", "tp(x, n)", "; }\n"),
+	} {
+		for i, before := range sources {
+			project := linkEach(t, scanVars(t, name, before))
+			for j, after := range sources {
+				want := VariableReview
+				if i == j {
+					want = VariableLinked
+				}
+				vars := scanVars(t, name, after)
+				if got := project.Status(vars[0], vars); len(vars) != 1 || got != want {
+					t.Errorf("%s: %d expressions, status %q, want %q, from\n%s\nto\n%s", name, len(vars), got, want, before, after)
+				}
+			}
+		}
+	}
+
+	// Used as both, which use comes first does not matter.
+	both := scanVars(t, "a.ts", "function f(x, n) { t(x); tp(x, n); }\n")
+	project := linkEach(t, both)
+	requireStatuses(t, project, scanVars(t, "a.ts", "function f(x, n) { tp(x, n); t(x); }\n"), VariableLinked)
+}
+
 // errBlocks gives blocks with the same header, one for each value of msg.
 func errBlocks(values ...string) string {
 	var blocks []string

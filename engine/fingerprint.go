@@ -14,10 +14,11 @@ const fingerprintVersion = "v1:"
 
 // Fingerprint identifies the code that a decision about v is made for, because
 // v.Var does not: another expression can get that ID when code is added above.
-// It covers the blocks around each use, where the values come from, and the
-// expressions that differ from v in neither. So it changes when v moves to another
-// block, gains or loses a use or gets its value elsewhere, and when such a twin
-// comes, goes or changes places with v. Line numbers and other code do not count.
+// It covers the blocks around each use, where the values come from, the expressions
+// that differ from v in neither, and whether v is used as singular, plural or both.
+// So it changes when v moves to another block, gains or loses a use, gets its value
+// elsewhere or changes its type, and when such a twin comes, goes or changes places
+// with v. Line numbers and other code do not count.
 //
 // It misses code that takes the place of other code with the same blocks and
 // origins; see TestStatusKnownLimits. all holds every expression of the scan.
@@ -51,11 +52,21 @@ func fingerprints(vars DiscoveredVars) map[Var]string {
 			return cmp.Or(compareFirstUse(vars[a].Uses, vars[b].Uses), cmp.Compare(vars[a].Var, vars[b].Var))
 		})
 		for order, i := range group {
-			hash := sha256.Sum256([]byte(encode(uses[i], len(group), order)))
+			hash := sha256.Sum256([]byte(encode(uses[i], len(group), order, useKind(vars[i]))))
 			result[vars[i].Var] = fingerprintVersion + hex.EncodeToString(hash[:])
 		}
 	}
 	return result
+}
+
+func useKind(v DiscoveredVar) string {
+	switch {
+	case v.Err != nil:
+		return "both" // IsPlural is then only that of the use found first.
+	case v.IsPlural:
+		return "plural"
+	}
+	return "singular"
 }
 
 // compareFirstUse compares the places of the first uses, which come sorted.
