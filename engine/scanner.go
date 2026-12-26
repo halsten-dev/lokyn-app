@@ -55,11 +55,10 @@ func (s *Scanner) Scan() (ScanResult, error) {
 	if err != nil {
 		return ScanResult{}, err
 	}
-	// WalkDir does not follow a link, not even its root: it would find nothing.
-	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		if root, err = filepath.EvalSymlinks(root); err != nil {
-			return ScanResult{}, err
-		}
+	// WalkDir does not follow a linked root, and the go.mod file above the project
+	// is only found on the real path. If this fails, WalkDir reports why.
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
 	}
 	var result ScanResult
 	source := newGoSource(root)

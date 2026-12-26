@@ -55,6 +55,7 @@ type typeScriptFile struct {
 
 	headers headerTracker
 	read    int // Just past the first byte of the last token in the headers.
+	comment int // Where the last comment in a JSX tag ends; it stays out of the headers.
 
 	// line is the line at lineOffset and starts at lineStart; calls arrive in
 	// source order, so lines are counted incrementally and the scan stays linear.
@@ -176,7 +177,7 @@ func (f *typeScriptFile) codeToken(i int) int {
 		f.headers.close()
 		f.depth--
 	case !isSpace(c):
-		f.headers.punctuation(c, f.word)
+		f.headers.punctuation(c, f.word, src[skipSpace(src, i+1):])
 	}
 	if !isSpace(c) {
 		f.prev, f.word = c, nil
@@ -194,6 +195,9 @@ func (f *typeScriptFile) lineBreak(i int) {
 
 // tag reads inside a JSX tag, where attribute strings have no escapes.
 func (f *typeScriptFile) tag(i int) int {
+	if end, ok := commentEnd(f.src, i); ok && i >= f.comment {
+		f.comment = end
+	}
 	switch c := f.src[i]; {
 	case isSpace(c):
 	case c == '{':
@@ -204,7 +208,9 @@ func (f *typeScriptFile) tag(i int) int {
 		if end := bytes.IndexByte(f.src[i+1:], c); end >= 0 {
 			next = i + end + 2
 		}
-		f.headers.tagToken(f.src[i:next], false)
+		if i >= f.comment {
+			f.headers.tagToken(f.src[i:next], false)
+		}
 		return next
 	case c == '/' && i+1 < len(f.src) && f.src[i+1] == '>':
 		f.endElement()
@@ -212,7 +218,7 @@ func (f *typeScriptFile) tag(i int) int {
 	case c == '>':
 		f.headers.tagToken(f.src[i:i+1], true)
 		f.frames[len(f.frames)-1].mode = jsxChildren
-	default:
+	case i >= f.comment:
 		f.headers.tagToken(f.src[i:i+1], f.read == i)
 		f.read = i + 1
 	}

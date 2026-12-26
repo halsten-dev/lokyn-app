@@ -187,11 +187,11 @@ func TestScanUnreadableFile(t *testing.T) {
 
 func TestScanThroughSymbolicLink(t *testing.T) {
 	parent := t.TempDir()
-	root, link := filepath.Join(parent, "module", "app"), filepath.Join(parent, "link")
+	root, link := filepath.Join(parent, "module", "sub", "app"), filepath.Join(parent, "link")
 	// The module file is above the project, so only the real path leads to it.
 	writeSource(t, parent, "module/go.mod", "module example.org/m\n")
 	writeSource(t, root, "text/tr.go", "package text\nimport \"github.com/halsten-dev/lokyn\"\nfunc Tr(key string) string { return lokyn.L(key) }\n")
-	writeSource(t, root, "a.go", "package app\nimport \"example.org/m/app/text\"\nfunc f(s string) { text.Tr(\"Go\"); text.Tr(s) }\n")
+	writeSource(t, root, "a.go", "package app\nimport \"example.org/m/sub/app/text\"\nfunc f(s string) { text.Tr(\"Go\"); text.Tr(s) }\n")
 	writeSource(t, root, "web/b.ts", "t(\"TS\"); t(name);\n")
 	project := newTestProject(t, root, "translations", "en")
 	if err := ProjectSave(&project); err != nil {
@@ -201,7 +201,16 @@ func TestScanThroughSymbolicLink(t *testing.T) {
 		t.Skipf("links cannot be created: %v", err)
 	}
 
+	// The same, with the link above the project.
+	parentLink := filepath.Join(parent, "parent-link")
+	if err := os.Symlink(filepath.Join(parent, "module", "sub"), parentLink); err != nil {
+		t.Fatal(err)
+	}
+
 	direct, linked := scan(t, NewScanner(root)), scan(t, NewScanner(link))
+	if below := scan(t, NewScanner(filepath.Join(parentLink, "app"))); !reflect.DeepEqual(below, direct) {
+		t.Errorf("below a linked folder:\n%+v\ndirectly:\n%+v", below, direct)
+	}
 	requireKeys(t, direct, "Go", "TS")
 	if len(direct.Vars) != 2 || !reflect.DeepEqual(linked, direct) {
 		t.Fatalf("through the link:\n%+v\ndirectly:\n%+v", linked, direct)

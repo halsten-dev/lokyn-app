@@ -156,7 +156,20 @@ func TestTSContext(t *testing.T) {
 		{"if (a) return\nelse { t(x); }", []string{"if (a) else"}},
 		{"if (a) { if (b) { c(); } } else { t(x); }", []string{"if (a) else"}},
 		{"if (a) { b(); } const o = { else: { c: t(x) } };", []string{"const o =", "else:"}},
-		{"switch (v) { case \"a\": { t(x); } }", []string{"switch (v)", "case \"a\":"}},
+		{"switch (v) { case \"a\": { t(x); } }", []string{"switch (v)", "case \"a\":", ""}},
+		{"switch (v) { case 'a': case 'b': f(); t(x); }", []string{"switch (v)", "case \"a\": case \"b\":"}},
+		{"switch (v) { case 'a': f(); default: t(x); } ", []string{"switch (v)", "default:"}},
+		{"switch (v) { case a ? b : c: t(x); }", []string{"switch (v)", "case a?: c:"}},
+		{"switch (v) { case 'a': f(); } if (c) { t(x); }", []string{"if (c)"}},
+		{"for (const x of a) if (x) t(x);", []string{"for (const x of a) if (x)"}},
+		{"if (a) b(); else t(x);", []string{"if (a) else"}},
+		{"const y = f(a && b, t(x));", nil},
+		{"const y = f(a && b) + t(x);", nil},
+		{"const y = f(a && t(x));", []string{"const y = f(a &&"}},
+		{"const y = a ? b : c ? d : t(x);", []string{"const y = a?: c?:"}},
+		{"const y = a?.b[t(x)];", nil},
+		{"function f() { return ({ a }, b) => { t(x); }; }", []string{"function f()", "return ({a}, b) =>"}},
+		{"const f = (a) => (b): string => { t(x); };", []string{"const f = (a) => (b): (string) =>"}},
 		{"a.forEach((x) => { t(x); });", []string{"a.forEach((x) =>"}},
 		{"b(); { t(x); }", []string{""}},
 		{"const y = a.map((x) => t(x));", []string{"const y = a.map((x) =>"}},
@@ -182,6 +195,22 @@ func TestTSContextTellsBlocksApart(t *testing.T) {
 		{"for (const x of a) { t(x); }", "for (const x of b) { t(x); }"},
 		{"for (let i = 0; i < a.length; i++) { t(x); }", "for (let i = 0; i < b.length; i++) { t(x); }"},
 		{"for (const x of get({ k: a })) { t(x); }", "for (const x of get({ k: b })) { t(x); }"},
+		{"switch (v) { case 'a': return t(x); case 'b': return 1; }", "switch (v) { case 'a': return 1; case 'b': return t(x); }"},
+		{"switch (v) { case 'a': f(); if (c) { t(x); } }", "switch (v) { case 'b': f(); if (c) { t(x); } }"},
+		{"switch (v) { case 'a': case 'b': t(x); }", "switch (v) { case 'b': t(x); }"},
+		{"for (const x of a) t(x);", "for (const x of b) t(x);"},
+		{"if (a) t(x);", "if (b) t(x);"},
+		{"while (a) t(x);", "while (b) t(x);"},
+		{"if (a) return t(x); else return 1;", "if (a) return 1; else return t(x);"},
+		{"const v = <p>{a && t(x)}</p>;", "const v = <p>{b && t(x)}</p>;"},
+		{"const v = a || t(x);", "const v = b || t(x);"},
+		{"const v = a ?? t(x);", "const v = b ?? t(x);"},
+		{"const v = a ? t(x) : 1;", "const v = b ? t(x) : 1;"},
+		{"const v = a ? t(x) : 1;", "const v = a ? 1 : t(x);"},
+		{"const v = <p>{a ? t(x) : 1}</p>;", "const v = <p>{a ? 1 : t(x)}</p>;"},
+		{"const v = a ? () => { c(); } : () => { t(x); };", "const v = b ? () => { c(); } : () => { t(x); };"},
+		{"[{ k: a }, { k: c }].map((x) => { t(x); });", "[{ k: b }, { k: c }].map((x) => { t(x); });"},
+		{"(c ? a : d).map((x) => { t(x); });", "(c ? b : d).map((x) => { t(x); });"},
 		{"if (a) { c(); } else { t(x); }", "if (b) { c(); } else { t(x); }"},
 		{"if (a) { c(); } else if (d) { t(x); }", "if (b) { c(); } else if (d) { t(x); }"},
 		{"a.forEach((x) => { t(x); });", "b.forEach((x) => { t(x); });"},
@@ -205,6 +234,7 @@ func TestTSContextIsStable(t *testing.T) {
 	requireSameContext(t, "a.ts",
 		"function f() {\n  if (a) {\n    t(x)\n  }\n}\n",
 		"const z = { a: 1 }\nfunction f() {\n  const b = g()\n  const c = [1]\n  const d = 'e'\n  if (a) {\n    const h = b\n    t(x)\n  }\n}\n")
+	requireSameContext(t, "a.ts", "if (a) { t(x); }", "f()!\nn++\nif (a) { t(x); }")
 	// A line break inside a statement does not end it.
 	requireSameContext(t, "a.ts",
 		"class A extends B implements C { f() { if (a) return g(() => { t(x); }); } }",
@@ -213,6 +243,46 @@ func TestTSContextIsStable(t *testing.T) {
 	requireSameContext(t, "a.ts",
 		"if (a) { b(); } else if (c) { d(); } else { t(x); }",
 		"if (a) {\n  if (e) { f() } else { g() }\n}\n// else\nelse if (c)\n  h()\nelse {\n  i()\n  t(x)\n}\n")
+	// Statements of a case, with and without semicolons.
+	requireSameContext(t, "a.ts",
+		"switch (v) { case 'a': if (c) { t(x); } }",
+		"switch (v) { case 'a': f(); if (c) { t(x); } }",
+		"switch (v) {\n  case 'z':\n    return\n  case 'a':\n    f()\n    if (c) {\n      t(x)\n    }\n}")
+	// The other branch of a condition.
+	requireSameContext(t, "a.ts", "const v = a ? 1 : t(x);", "const v = a ? { b: f(2, () => { g(); }) } : t(x);")
+	// What Prettier rewrites: parentheses, commas and quotes.
+	requireSameContext(t, "a.tsx",
+		"function f() { return <ul>{t(x)}</ul>; }",
+		"function f() {\n  return (\n    <ul>\n      {t(x)}\n    </ul>\n  );\n}")
+	requireSameContext(t, "a.tsx",
+		"const v = <ul>{a.map((x) => <li>{t(x)}</li>)}</ul>;",
+		"const v = (\n  <ul>\n    {a.map(x => (\n      <li>{t(x)}</li>\n    ))}\n  </ul>\n);")
+	requireSameContext(t, "a.tsx",
+		"const v = <p>{a && <b>{t(x)}</b>}{c ? <i /> : <u />}</p>;",
+		"const v = <p>{a && (\n  <b>{t(x)}</b>\n)}{c ? (<i />) : (<u />)}</p>;")
+	requireSameContext(t, "a.ts", "a.map(x => t(x));", "a.map((x) => t(x));", "a.map((x,) => t(x));")
+	requireSameContext(t, "a.ts", "a.map(async x => { t(x); });", "a.map(async (x) => { t(x); });")
+	requireSameContext(t, "a.ts",
+		"if (f('it\\'s', 'say \"hi\"', { 'a': 1 }, [1, 2])) { t(x); }",
+		"if (\n  f(\n    \"it's\",\n    \"say \\\"hi\\\"\",\n    {\n      a: 1,\n    },\n    [\n      1,\n      2,\n    ],\n  )\n) {\n  t(x);\n}")
+	requireSameContext(t, "a.ts",
+		"function f(v: A | B, o: { a: string, b: C }): Map<A, B> { t(x); }",
+		"function f(\n  v:\n    | A\n    | B,\n  o: {\n    a: string;\n    b: C;\n  },\n): Map<\n  A,\n  B,\n> {\n  t(x);\n}")
+	requireSameContext(t, "a.tsx", "const v = <p id={'a'}>{t(x)}</p>;", "const v = <p id=\"a\">{t(x)}</p>;")
+	requireSameContext(t, "a.ts",
+		"function f(p: { a: () => void; b: Map<C, D>; c: E }) { t(x); }",
+		"function f(p: {\n  a: () => void\n  b: Map<C, D>\n  c: E\n}) {\n  t(x)\n}")
+	requireSameContext(t, "a.ts", "const f = () => a() ? t(x) : 1;", "const f = () => (a() ? t(x) : 1);")
+	requireSameContext(t, "a.ts",
+		"function f() { return a.find((v) => v.b) && c(() => { t(x); }); }",
+		"function f() {\n  return (\n    a.find((v) => v.b) &&\n    c(() => {\n      t(x);\n    })\n  );\n}")
+	requireSameContext(t, "a.tsx",
+		"const v = <p id={i} b=\"c\">{t(x)}</p>;",
+		"const v = <p\n  // An id.\n  id={i}\n  /* Its class. */\n  b=\"c\"\n>{t(x)}</p>;")
+	requireSameContext(t, "a.tsx",
+		"const v = <p class={[a, { b: c }]}>{t(x)}</p>;",
+		"const v = <p\n  class={[\n    a,\n    { b: c },\n  ]}\n>{t(x)}</p>;")
+	requireSameContext(t, "a.ts", "const v = [a && t(x)];", "const v = [f(1), { b: 1 }, a && t(x)];")
 	// Neighbouring callbacks' bodies, table rows and object members.
 	requireSameContext(t, "a.ts",
 		"p.then(() => { a(); }).then((x) => { t(x); });",
@@ -232,6 +302,7 @@ func TestTSContextIsStable(t *testing.T) {
 // Source is scanned while it is being edited, so any cut can appear.
 func TestTSScanSurvivesIncompleteSource(t *testing.T) {
 	const source = "const v = [{ a: `x${f({ b: [1, (2)] })}` }, <For each={a}>{(x) => <li id=\"i\">{t(x)}</li>}</For>];\n" +
+		"switch (a) { case b ? c : d: case e: x => (<p/>); default: f && t(y) }\n" +
 		"if (a) { for (;;) { g(() => { t('k'); }, /}/); } }\n"
 	for i := range source {
 		for _, broken := range []string{source[:i], source[i:], source[:i] + source[min(i+1, len(source)):], source[i:] + source[:i]} {

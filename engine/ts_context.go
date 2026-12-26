@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 )
 
@@ -9,6 +10,7 @@ type braceKind int
 
 const (
 	blockBrace        braceKind = iota // Statements or class members.
+	labelBrace                         // The statements after "case …:", up to the next label.
 	objectBrace                        // An object literal, destructuring pattern or type literal.
 	jsxAttributeBrace                  // An attribute's value, which is part of its element's header.
 	jsxChildBrace                      // An expression among an element's children.
@@ -21,14 +23,41 @@ type statement struct {
 	control bool // The last outermost "(" followed if, for or while.
 	isIf    bool // It followed if.
 	ifEnd   int  // Just past the last outermost "if (…)", or 0.
+	angles  int  // How many "<" are open outside brackets, as in "Map<K, V>".
+	typeEnd int  // Just past the last ">" that closed one.
+	isCase  bool // It is a label that is not complete yet.
+
+	// condition is just past what decides whether the code that follows runs, or
+	// 0: the heads of if, else, for and while, a condition's operator, an arrow.
+	// headEnd is the same for the heads alone, which hold for the whole statement.
+	condition, headEnd int
+}
+
+type openBracket struct {
+	kind      byte // "(", "[" or "{" for a template's "${".
+	at        int  // Just past the bracket.
+	condition int  // The one outside, which holds again after it.
+	dropped   bool // It is left out of the text.
+}
+
+// span is a part of the text that is not a part of the headers, as long as the
+// code being read stands beside it: the rows before it in an array, or the other
+// branch of a ternary. Once the array or ternary is complete, it counts again.
+type span struct{ from, to int }
+
+// ternary is a "?" that waits for its ":".
+type ternary struct {
+	at               int // Just past the "?".
+	braces, brackets int // How many were open around it.
 }
 
 type openBrace struct {
 	statement // The one it belongs to, whose text up to at is its header.
 	kind      braceKind
-	at        int // Where the header ends: the brace itself.
-	inner     int // Just past the brace.
-	brackets  int // How many brackets were open around it.
+	at        int  // Where the header ends: the brace itself.
+	inner     int  // Just past the brace.
+	brackets  int  // How many brackets were open around it.
+	used      bool // A label's: statements have followed it.
 }
 
 // headerTracker keeps the header of each open brace: the statement it belongs
@@ -39,9 +68,11 @@ type openBrace struct {
 type headerTracker struct {
 	text []byte
 	statement
-	braces   []openBrace
-	brackets []int  // Offsets just past each open "(", "[" or "${".
-	ifHead   []byte // The conditions of the statement that just ended, for its else.
+	braces    []openBrace
+	brackets  []openBracket
+	ternaries []ternary
+	siblings  []span // What the headers of the code being read leave out.
+	ifHead    []byte // The conditions of the statement that just ended, for its else.
 }
 
 // objectWords are followed by an object, pattern or type rather than a block.
@@ -63,18 +94,33 @@ func wordSet(words string) map[string]bool {
 	return set
 }
 
-// context returns the headers of the open braces, outermost first. The body of
-// an arrow function counts as a block even without braces, or a.map((x) => t(x))
-// and b.map((x) => t(x)) would look the same.
+// context returns the headers of the open braces, outermost first. Code also
+// depends on conditions and arrows that have no braces: a.map((x) => t(x)),
+// "a && t(x)" or "if (a) t(x)" end with what precedes t(x).
 func (h *headerTracker) context() []string {
 	var headers []string
 	for _, brace := range h.braces {
-		headers = append(headers, string(bytes.TrimSpace(h.text[brace.start:brace.at])))
+		headers = append(headers, h.header(brace.start, brace.at))
 	}
-	if arrow := bytes.LastIndex(h.text[h.start:], []byte("=>")); arrow >= 0 {
-		headers = append(headers, string(bytes.TrimSpace(h.text[h.start:h.start+arrow+2])))
+	if end := min(h.condition, len(h.text)); end > h.start {
+		headers = append(headers, h.header(h.start, end))
 	}
 	return headers
+}
+
+func (h *headerTracker) header(start, end int) string {
+	var header []byte
+	for _, sibling := range h.siblings {
+		if sibling.from < start || sibling.to > end {
+			continue
+		}
+		header = append(header, h.text[start:sibling.from]...)
+		start = sibling.to
+		if h.text[sibling.from-1] == '[' && start < end && h.text[start] == ' ' {
+			start++ // As if the row were the first one.
+		}
+	}
+	return string(bytes.TrimSpace(append(header, h.text[start:end]...)))
 }
 
 func (h *headerTracker) top() openBrace {
@@ -90,6 +136,12 @@ func (h *headerTracker) inBrackets() bool {
 	return len(h.brackets) > h.top().brackets
 }
 
+// inStatements reports whether the innermost brace holds statements.
+func (h *headerTracker) inStatements() bool {
+	kind := h.top().kind
+	return kind == blockBrace || kind == labelBrace
+}
+
 func (h *headerTracker) truncate(end int) {
 	h.text = h.text[:min(end, len(h.text))]
 }
@@ -101,16 +153,59 @@ func (h *headerTracker) endStatement() {
 		return // Already ended, by a brace and then a line break for example.
 	}
 	h.ifHead = append(h.ifHead[:0], h.text[h.start:max(h.start, h.ifEnd)]...)
-	if top := h.top(); top.kind == blockBrace {
+	h.leave(h.start)
+	switch top := h.top(); {
+	case h.inStatements():
 		h.truncate(top.inner)
+		if top.kind == labelBrace {
+			h.braces[len(h.braces)-1].used = true
+		}
+	case h.text[len(h.text)-1] != ',':
+		// Members can end with a comma, a semicolon or a line break.
+		h.text = append(h.text, ',')
 	}
 	h.statement = statement{start: len(h.text)}
+}
+
+// startLabel starts "case" or "default". It ends the statements of the label
+// before it, unless that one has none: then both lead to the same statements.
+func (h *headerTracker) startLabel() {
+	if label := h.top(); label.kind == labelBrace {
+		h.braces = h.braces[:len(h.braces)-1]
+		if label.used {
+			h.truncate(label.start)
+		}
+		h.statement = statement{start: label.start}
+	}
+	h.isCase = true
+}
+
+// leave forgets the ternaries and siblings of the code read since from.
+func (h *headerTracker) leave(from int) {
+	for len(h.ternaries) > 0 && h.ternaries[len(h.ternaries)-1].at > from {
+		h.ternaries = h.ternaries[:len(h.ternaries)-1]
+	}
+	for len(h.siblings) > 0 && h.siblings[len(h.siblings)-1].from >= from {
+		h.siblings = h.siblings[:len(h.siblings)-1]
+	}
+}
+
+// inTernary reports whether a "?" at this very level waits for its ":".
+func (h *headerTracker) inTernary() bool {
+	if len(h.ternaries) == 0 {
+		return false
+	}
+	last := h.ternaries[len(h.ternaries)-1]
+	return last.braces == len(h.braces) && last.brackets == len(h.brackets)
 }
 
 // lineBreak ends the statement if the line break before word does, as the
 // language's automatic semicolons would. previous is the token before the
 // break and ended whether an operand could end there.
 func (h *headerTracker) lineBreak(previous []byte, ended bool, word []byte) {
+	// These end a type as well as they precede an operand.
+	ended = ended || string(previous) == "return" || string(previous) == "void" || h.typeEnd == len(h.text) ||
+		bytes.HasSuffix(h.text, []byte{'!'}) || bytes.HasSuffix(h.text, []byte("++")) || bytes.HasSuffix(h.text, []byte("--"))
 	switch top := h.top(); {
 	case h.inBrackets() || top.kind == jsxAttributeBrace || top.kind == jsxChildBrace:
 	case !ended || continuationWords[string(previous)] || continuationWords[string(word)]:
@@ -127,7 +222,11 @@ func (h *headerTracker) open(kind braceKind) {
 		h.space('{')
 	}
 	h.text = append(h.text, '{')
-	h.braces = append(h.braces, openBrace{h.statement, kind, at, len(h.text), len(h.brackets)})
+	h.enter(kind, at)
+}
+
+func (h *headerTracker) enter(kind braceKind, at int) {
+	h.braces = append(h.braces, openBrace{statement: h.statement, kind: kind, at: at, inner: len(h.text), brackets: len(h.brackets)})
 	h.statement = statement{start: len(h.text)}
 }
 
@@ -141,8 +240,7 @@ func (h *headerTracker) openCode(prev byte, word []byte) {
 			kind = objectBrace
 		}
 	case prev == ':':
-		statement := bytes.TrimSpace(h.text[h.start:])
-		if !bytes.HasPrefix(statement, []byte("case ")) && !bytes.HasPrefix(statement, []byte("default:")) {
+		if h.top().kind != labelBrace || len(h.text) > h.start { // Not just after a label.
 			kind = objectBrace
 		}
 	case prev == '{':
@@ -157,6 +255,10 @@ func (h *headerTracker) openCode(prev byte, word []byte) {
 
 // close leaves the innermost brace.
 func (h *headerTracker) close() {
+	if h.top().kind == labelBrace {
+		h.closeBrackets(h.top().brackets)
+		h.braces = h.braces[:len(h.braces)-1]
+	}
 	if len(h.braces) == 0 {
 		return
 	}
@@ -164,13 +266,16 @@ func (h *headerTracker) close() {
 	h.braces = h.braces[:len(h.braces)-1]
 	h.closeBrackets(brace.brackets)
 	h.statement = brace.statement
+	h.leave(brace.at)
 	switch {
 	case brace.kind == jsxChildBrace:
 		h.truncate(brace.at)
+	case brace.kind == jsxAttributeBrace && isPlainString(h.text[brace.inner:]):
+		h.text = append(h.text[:brace.at], h.text[brace.inner:]...) // name={"a"} is name="a".
 	case brace.kind != blockBrace:
 		h.dropTrailingComma()
 		h.text = append(h.text, '}')
-	case h.inBrackets() || h.top().kind != blockBrace:
+	case h.inBrackets() || h.inTernary() || !h.inStatements():
 		h.truncate(brace.inner)
 		h.text = append(h.text, '}')
 	default:
@@ -179,7 +284,16 @@ func (h *headerTracker) close() {
 }
 
 func (h *headerTracker) closeBrackets(count int) {
-	h.brackets = h.brackets[:min(count, len(h.brackets))]
+	if count < len(h.brackets) {
+		h.condition = h.brackets[count].condition
+		h.leave(h.brackets[count].at)
+		h.brackets = h.brackets[:count]
+	}
+}
+
+// openBracket notes the bracket that ends the text.
+func (h *headerTracker) openBracket(kind byte) {
+	h.brackets = append(h.brackets, openBracket{kind: kind, at: len(h.text), condition: h.condition})
 }
 
 func (h *headerTracker) dropTrailingComma() {
@@ -188,9 +302,16 @@ func (h *headerTracker) dropTrailingComma() {
 	}
 }
 
-// punctuation adds a code byte other than a brace. word is the identifier
-// before it, if any.
-func (h *headerTracker) punctuation(c byte, word []byte) {
+// punctuation adds a code byte other than a brace. word is the identifier before
+// it, if any, and after the code that follows it.
+func (h *headerTracker) punctuation(c byte, word []byte, after []byte) {
+	next, last := byte(0), byte(0)
+	if len(after) > 0 {
+		next = after[0]
+	}
+	if len(h.text) > h.top().inner {
+		last = h.text[len(h.text)-1]
+	}
 	switch c {
 	case ';':
 		if !h.inBrackets() {
@@ -198,18 +319,30 @@ func (h *headerTracker) punctuation(c byte, word []byte) {
 			return
 		}
 	case ',':
-		if !h.inBrackets() {
-			if h.top().kind == objectBrace {
-				h.text = append(h.text, c)
-				h.endStatement()
-				return
-			}
-		} else if at := h.brackets[len(h.brackets)-1]; h.text[at-1] == '[' && h.text[len(h.text)-1] == '}' {
-			// Rows of a table are siblings, not a part of each other's header.
-			h.truncate(at)
+		if h.comma() {
 			return
 		}
+	case ':':
+		if h.colon() {
+			return
+		}
+	case '|':
+		if next != '|' && last != 0 && strings.IndexByte(":=(<,[", last) >= 0 {
+			return // Prettier starts the lines of a long union with it.
+		}
 	case ')', ']':
+		h.dropTrailingComma()
+		if h.inBrackets() && h.brackets[len(h.brackets)-1].dropped {
+			at := h.brackets[len(h.brackets)-1].at
+			h.closeBrackets(len(h.brackets) - 1)
+			if next == ':' || bytes.HasPrefix(after, []byte("=>")) {
+				// They were an arrow function's parameters after all.
+				h.text = slices.Insert(h.text, min(at+len(" "), len(h.text)), '(')
+				h.text = append(h.text, ')')
+			}
+			return
+		}
+	case '>':
 		h.dropTrailingComma()
 	}
 	h.space(c)
@@ -217,28 +350,150 @@ func (h *headerTracker) punctuation(c byte, word []byte) {
 	switch c {
 	case '(', '[':
 		if !h.inBrackets() {
-			h.isIf = string(word) == "if"
-			h.control = h.isIf || string(word) == "for" || string(word) == "while" || string(word) == "await"
+			h.control = h.isControl(word)
+			h.isIf = h.control && string(word) == "if"
 		}
-		h.brackets = append(h.brackets, len(h.text))
+		h.openBracket(c)
+		if string(word) == "return" || bytes.HasSuffix(h.text, []byte("=> (")) {
+			h.dropGrouping() // Prettier adds them around what takes several lines.
+		}
 	case ')', ']':
 		if h.inBrackets() {
 			h.closeBrackets(len(h.brackets) - 1)
-			if h.isIf && !h.inBrackets() {
-				h.ifEnd = len(h.text)
+			if h.control && !h.inBrackets() {
+				h.headEnd, h.condition = len(h.text), len(h.text)
+				if h.isIf {
+					h.ifEnd = len(h.text)
+				}
 			}
+		}
+	case '&', '|':
+		if last == c {
+			h.condition = len(h.text)
+		}
+	case '?':
+		switch {
+		case last == c:
+			h.condition = len(h.text)
+		case strings.IndexByte("?.:),;=]}", next) < 0: // Not "??", "?." nor an optional name.
+			h.condition = len(h.text)
+			h.ternaries = append(h.ternaries, ternary{len(h.text), len(h.braces), len(h.brackets)})
+		}
+	case '<':
+		if !h.inBrackets() && next != '=' {
+			h.angles++
+		}
+	case '>':
+		if last == '=' {
+			h.arrow()
+			h.condition = len(h.text)
+		} else if !h.inBrackets() && h.angles > 0 {
+			h.angles--
+			h.typeEnd = len(h.text)
 		}
 	}
 }
 
+// isControl reports whether a "(" after word holds the head of a statement.
+func (h *headerTracker) isControl(word []byte) bool {
+	before := bytes.TrimRight(h.text[h.start:len(h.text)-1], " ")
+	before = bytes.TrimSuffix(before, word)
+	switch string(word) {
+	case "if", "for", "while":
+		return !bytes.HasSuffix(before, []byte{'.'}) // Symbol.for(…) is a call.
+	case "await":
+		return bytes.HasSuffix(before, []byte("for "))
+	}
+	return false
+}
+
+// comma reports whether it dealt with a comma.
+func (h *headerTracker) comma() bool {
+	if !h.inBrackets() {
+		if h.top().kind == objectBrace && h.angles == 0 {
+			h.text = append(h.text, ',')
+			h.endStatement()
+			return true
+		}
+		h.leave(h.start)
+		h.condition = h.headEnd
+		return false
+	}
+	bracket := h.brackets[len(h.brackets)-1]
+	h.leave(bracket.at)
+	h.condition = bracket.condition
+	if bracket.kind == '[' {
+		h.text = append(h.text, ',')
+		h.siblings = append(h.siblings, span{bracket.at, len(h.text)})
+		return true
+	}
+	return false
+}
+
+// colon reports whether it dealt with a ":" that ends a label or the first
+// branch of a ternary.
+func (h *headerTracker) colon() bool {
+	if h.inTernary() {
+		at := h.ternaries[len(h.ternaries)-1].at
+		h.ternaries = h.ternaries[:len(h.ternaries)-1]
+		h.leave(at)
+		h.siblings = append(h.siblings, span{at, len(h.text)})
+		h.text = append(h.text, ':')
+		h.condition = len(h.text)
+		return true
+	}
+	if h.inBrackets() {
+		return false
+	}
+	if h.isCase {
+		h.text = append(h.text, ':')
+		h.enter(labelBrace, len(h.text))
+		return true
+	}
+	if h.top().kind == objectBrace {
+		// Prettier removes the quotes a name does not need.
+		name := bytes.TrimSpace(h.text[h.start:])
+		if isPlainString(name) && identifierEnd(name, 1) == len(name)-1 {
+			h.text = append(h.text[:len(h.text)-len(name)], name[1:len(name)-1]...)
+		}
+	}
+	return false
+}
+
+// arrow adds the parentheses that a single parameter can go without.
+func (h *headerTracker) arrow() {
+	end := len(bytes.TrimRight(h.text[:len(h.text)-len("=>")], " "))
+	start := end
+	for start > h.start && isIdentifierByte(h.text[start-1]) {
+		start--
+	}
+	if start < end {
+		parameter := string(h.text[start:end])
+		h.text = append(h.text[:start], "("+parameter+") =>"...)
+	}
+}
+
 func (h *headerTracker) word(word []byte) {
-	if string(word) == "else" && h.top().kind == blockBrace && !h.inBrackets() && !bytes.HasSuffix(h.text, []byte{'.'}) {
-		// An else says nothing by itself: start it with the conditions before it.
-		h.endStatement()
-		h.text = append(h.text, h.ifHead...)
+	isElse := false
+	if h.inStatements() && !h.inBrackets() {
+		switch string(word) {
+		case "case", "default":
+			if len(h.text) == h.start {
+				h.startLabel()
+			}
+		case "else":
+			if isElse = !bytes.HasSuffix(h.text, []byte{'.'}); isElse {
+				// An else says nothing by itself: start it with the conditions before it.
+				h.endStatement()
+				h.text = append(h.text, h.ifHead...)
+			}
+		}
 	}
 	h.space(word[0])
 	h.text = append(h.text, word...)
+	if isElse {
+		h.headEnd, h.condition = len(h.text), len(h.text)
+	}
 }
 
 // literal adds a string or regular expression. Quotes are a matter of formatting.
@@ -248,12 +503,27 @@ func (h *headerTracker) literal(text []byte) {
 }
 
 func appendLiteral(to, text []byte) []byte {
-	if last := len(text) - 1; last > 0 && text[0] == '\'' && text[last] == '\'' && !bytes.ContainsAny(text, `"\`) {
-		to = append(to, '"')
-		to = append(to, text[1:last]...)
-		return append(to, '"')
+	last := len(text) - 1
+	if last < 1 || text[0] != text[last] || text[0] != '"' && text[0] != '\'' {
+		return append(to, text...)
 	}
-	return append(to, text...)
+	to = append(to, '"')
+	for i := 1; i < last; i++ {
+		if text[i] == '\\' && i+1 < last {
+			i++
+			if text[i] != '"' && text[i] != '\'' { // Which quotes are escaped depends on the outer ones.
+				to = append(to, '\\')
+			}
+		}
+		to = append(to, text[i])
+	}
+	return append(to, '"')
+}
+
+// isPlainString reports whether text is one string without escapes or quotes.
+func isPlainString(text []byte) bool {
+	last := len(text) - 1
+	return last > 0 && text[0] == '"' && text[last] == '"' && !bytes.ContainsAny(text[1:last], `"\`)
 }
 
 // templateStart separates a template from the code before it.
@@ -267,19 +537,34 @@ func (h *headerTracker) templateStart() {
 func (h *headerTracker) template(text []byte, open bool) {
 	h.text = append(h.text, text...)
 	if open {
-		h.brackets = append(h.brackets, len(h.text))
+		h.openBracket('{')
 	}
 }
 
 // element starts a JSX element and returns where its text starts, to drop it
 // once the element is closed. inCode tells it from a child of another element.
 func (h *headerTracker) element(inCode bool) int {
+	if inCode {
+		h.dropGrouping() // Prettier adds them to an element that takes several lines.
+	}
 	at := len(h.text)
 	if inCode {
 		h.space('"')
 	}
 	h.text = append(h.text, '<')
 	return at
+}
+
+// dropGrouping leaves out the parentheses that open at the end of the text.
+func (h *headerTracker) dropGrouping() {
+	for i := len(h.brackets) - 1; i >= h.top().brackets; i-- {
+		bracket := &h.brackets[i]
+		if bracket.kind != '(' || bracket.dropped || bracket.at != len(h.text) {
+			return
+		}
+		h.text = bytes.TrimRight(h.text[:bracket.at-1], " ")
+		bracket.dropped, bracket.at = true, len(h.text)
+	}
 }
 
 // tagToken adds a part of a JSX tag; joined tells that it touches the previous one.
