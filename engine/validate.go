@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -21,7 +22,8 @@ func validExportDir(dir string) (string, error) {
 	return filepath.ToSlash(filepath.Clean(dir)), nil
 }
 
-func validLanguages(languages []string) ([]Lang, error) {
+// validLanguages checks a list of languages. The form of those in known is accepted.
+func validLanguages(languages []string, known ...Lang) ([]Lang, error) {
 	if len(languages) == 0 {
 		return nil, errors.New("no language: enter at least one, such as \"en\"")
 	}
@@ -30,7 +32,7 @@ func validLanguages(languages []string) ([]Lang, error) {
 	seen := make(map[string]bool, len(languages))
 	for i, language := range languages {
 		language = strings.TrimSpace(language)
-		if !languagePattern.MatchString(language) {
+		if !slices.Contains(known, Lang(language)) && !languagePattern.MatchString(language) {
 			return nil, fmt.Errorf("language %q: use a language code such as \"en\" or \"pt-BR\"", language)
 		}
 		folded := strings.ToLower(language)

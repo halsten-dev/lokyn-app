@@ -25,16 +25,22 @@ func projectContent(p *Project) ([]byte, error) {
 }
 
 func projectLoad(p *Project, filePath string) error {
+	_, err := projectRead(p, filePath)
+	return err
+}
+
+// projectRead is projectLoad that also returns the content of the file.
+func projectRead(p *Project, filePath string) ([]byte, error) {
 	content, err := os.ReadFile(filePath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	err = json.Unmarshal(content, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p.InitVariableLinks()
 
-	return nil
+	return content, nil
 }

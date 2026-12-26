@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -23,20 +22,10 @@ func translationFilePath(project *Project, lang Lang) string {
 	return filepath.Join(project.LocationPath, project.ExportDir, fmt.Sprintf("%s.json", lang))
 }
 
-// importTranslationFile reads the translation file of one language. It accepts
-// what the Lokyn library accepts, except the values that the library would read
-// as no text at all. A missing or blank file holds no translations.
-func importTranslationFile(project *Project, lang Lang) (map[Key]Translation, error) {
-	file := translationFilePath(project, lang)
-
-	content, err := os.ReadFile(file)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("%w; check the file and try again", err)
-	}
-
+// parseTranslations reads the content of a translation file. It accepts what the
+// Lokyn library accepts, except the values that the library would read as no text at
+// all. A blank file holds no translations.
+func parseTranslations(file string, lang Lang, content []byte) (map[Key]Translation, error) {
 	// Some editors start a file with a byte order mark, which is not JSON.
 	content = bytes.TrimPrefix(content, []byte("\uFEFF"))
 	if len(bytes.Trim(content, " \t\r\n")) == 0 {
@@ -198,26 +187,6 @@ func jsonError(file string, content []byte, err error) error {
 	}
 
 	return fmt.Errorf("%s: %w; correct the file and try again", file, err)
-}
-
-func importAllTranslationFiles(project Project) (LangKeyMap, error) {
-	var langKeyMap LangKeyMap
-
-	langKeyMap = make(LangKeyMap)
-
-	for _, lang := range project.ManagedLanguages {
-		translations, err := importTranslationFile(&project, lang)
-
-		if err != nil {
-			return nil, err
-		}
-
-		langKeyMap[lang] = translations
-
-	}
-
-	return langKeyMap, nil
-
 }
 
 // hasText reports that at least one form of the entry has text.

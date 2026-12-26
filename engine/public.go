@@ -1,8 +1,6 @@
 package engine
 
 import (
-	"crypto/sha256"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -15,17 +13,24 @@ import (
 // The opened folder always wins over the location stored in the project file,
 // which is kept as it is so a committed file does not change between checkouts.
 func OpenProject(dir string) (Project, error) {
+	project, _, err := openProject(dir)
+	return project, err
+}
+
+// openProject also returns the content of the project file.
+func openProject(dir string) (Project, []byte, error) {
 	var project Project
 	root, err := filepath.Abs(dir)
 	if err != nil {
-		return project, err
+		return project, nil, err
 	}
-	if err := discoverProject(&project, root); err != nil {
-		return Project{}, err
+	content, err := discoverProject(&project, root)
+	if err != nil {
+		return Project{}, nil, err
 	}
 	stored := project.LocationPath
 	project.LocationPath, project.storedLocation = root, &stored
-	return project, nil
+	return project, content, nil
 }
 
 // DiscoverKeys scans the folder path once. Unlike a Scanner, it reports the
@@ -86,20 +91,21 @@ func ProjectSave(project *Project) error {
 }
 
 func ImportTranslations(project *Project) (KeyLangMap, error) {
-	langKeyMap, err := importAllTranslationFiles(*project)
-
-	if err != nil {
-		return nil, err
-	}
-
-	keyLangMap := ConvertLangKeyMap(langKeyMap)
-
-	return keyLangMap, nil
+	translations, _, err := LoadTranslations(project)
+	return translations, err
 }
 
 // ExportAllTranslations writes the translation file of every managed language,
 // all of them or none.
 func ExportAllTranslations(project *Project, data KeyLangMap) error {
+	files, err := translationContents(project, data)
+	if err != nil {
+		return err
+	}
+	return writeFiles(files)
+}
+
+func translationContents(project *Project, data KeyLangMap) ([]fileContent, error) {
 	exportData := ConvertKeyLangMap(data)
 
 	files := make([]fileContent, 0, len(project.ManagedLanguages))
@@ -107,37 +113,19 @@ func ExportAllTranslations(project *Project, data KeyLangMap) error {
 		file := translationFilePath(project, lang)
 		content, err := translationFileContent(exportData[lang])
 		if err != nil {
-			return fmt.Errorf("%s: %w; correct it and try again", file, err)
+			return nil, fmt.Errorf("%s: %w; correct it and try again", file, err)
 		}
 		files = append(files, fileContent{file, content})
 	}
-
-	return writeFiles(files)
+	return files, nil
 }
 
 // Stamp hashes the project file and the translation files, by absolute path, to
 // tell whether they changed on disk. A missing file has no entry.
-func Stamp(project *Project) (map[string][32]byte, error) {
-	paths := []string{filepath.Join(project.LocationPath, PROJECT_DIR_NAME, PROJECT_FILE_NAME)}
-	for _, lang := range project.ManagedLanguages {
-		paths = append(paths, translationFilePath(project, lang))
+func Stamp(project *Project) (Stamps, error) {
+	paths, err := FilePaths(project)
+	if err != nil {
+		return nil, err
 	}
-
-	stamp := make(map[string][32]byte, len(paths))
-	for _, file := range paths {
-		file, err := filepath.Abs(file)
-		if err != nil {
-			return nil, err
-		}
-		content, err := os.ReadFile(file)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w; check the file and try again", file, err)
-		}
-		stamp[file] = sha256.Sum256(content)
-	}
-
-	return stamp, nil
+	return stampFiles(paths)
 }

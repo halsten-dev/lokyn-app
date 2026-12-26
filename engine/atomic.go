@@ -35,7 +35,13 @@ var rename = os.Rename
 // full disk or a missing permission is found before anything is touched, and
 // restoring is only a rename. A file that already holds its content is left
 // alone, and missing folders are created.
-func writeFiles(files []fileContent) (err error) {
+func writeFiles(files []fileContent) error {
+	return writeFilesIf(files, func() error { return nil })
+}
+
+// writeFilesIf is writeFiles if check allows it, which runs once everything is
+// prepared, just before the first file is replaced.
+func writeFilesIf(files []fileContent, check func() error) (err error) {
 	staged := make([]*stagedFile, 0, len(files))
 	var created []string // Folders, the deepest first.
 	defer func() {
@@ -81,6 +87,10 @@ func writeFiles(files []fileContent) (err error) {
 		if err := file.prepare(); err != nil {
 			return writeError(file.path, err)
 		}
+	}
+
+	if err := check(); err != nil {
+		return err
 	}
 
 	for i, file := range staged {
