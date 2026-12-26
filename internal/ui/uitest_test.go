@@ -92,12 +92,12 @@ func (x *harness) click(id string) {
 // typeText types into the focused control. "\n" in s makes a line in a Textarea.
 func (x *harness) typeText(s string) { x.t.Helper(); x.ui.TextInput(s); x.settle() }
 
+// key presses a key. Wails v3.2.0 never tells a UI about the release.
 func (x *harness) key(k fluidui.Key, mods fluidui.Modifiers) {
 	x.t.Helper()
 	if err := x.ui.KeyDownWithModifiers(k, mods); err != nil {
 		x.t.Fatal(err)
 	}
-	x.ui.KeyUpWithModifiers(k, mods)
 	x.settle()
 }
 

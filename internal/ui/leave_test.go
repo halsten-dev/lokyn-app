@@ -1,0 +1,226 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/halsten-dev/lokyn-app/internal/workspace"
+)
+
+// unsaved opens a project with an edit that cannot be saved for later. repair makes that
+// possible again.
+func unsaved(t *testing.T) (a *App, x *harness, repair func()) {
+	t.Helper()
+	c := testConfig(t)
+	c.StateDir = filepath.Join(c.StateDir, "file")
+	c.Path = newProject(t, "shop")
+	a, x = start(t, c)
+	x.waitOn("project-name")
+	must(t, os.WriteFile(c.StateDir, nil, 0o600)) // No folder, so no draft can be written.
+	must(t, a.current().ws.SetText("one", "fr", workspace.FormOne, "Un"))
+	t.Cleanup(func() { // So that nothing is left running.
+		if s := a.current(); s != nil {
+			s.ws.Abandon()
+		}
+	})
+	return a, x, func() { must(t, os.Remove(c.StateDir)) }
+}
+
+func (x *harness) waitProject(name string) {
+	x.t.Helper()
+	x.wait(func() bool { return x.on("project-name") && x.find("project-name").Text == name })
+}
+
+// hold starts a job that does not end before release is called.
+func hold(t *testing.T, s *session) (release func()) {
+	t.Helper()
+	gate, started := make(chan struct{}), make(chan struct{})
+	if !s.run(func(context.Context) { close(started); <-gate }) {
+		t.Fatal("the project takes no jobs")
+	}
+	<-started
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release) // Leaving waits for it, also after a failure.
+	return release
+}
+
+func TestLeaveKeepsWhatCannotBeSaved(t *testing.T) {
+	a, x, repair := unsaved(t)
+	first := a.current()
+	for range 2 { // Asking again is no answer.
+		x.click("back")
+		x.waitOn("leave-anyway")
+		if !x.on("project-name") || a.current() != first || !first.ws.Dirty() {
+			t.Fatal("the edits are gone")
+		}
+	}
+	x.click("leave-stay")
+	if x.on("leave-anyway") {
+		t.Error("the question cannot be closed")
+	}
+
+	repair()
+	must(t, first.ws.SetText("two", "fr", workspace.FormOne, "Deux"))
+	x.click("back")
+	x.waitOn("open")
+	w, err := workspace.Open(first.root, workspace.Options{DraftDir: a.config.StateDir})
+	must(t, err)
+	must(t, w.RestoreDraft())
+	if k, _ := w.Key("two"); k.Translations[1].OneValue != "Deux" {
+		t.Errorf("the draft has %+v", k)
+	}
+	must(t, w.Close())
+}
+
+func TestLeaveAnyway(t *testing.T) {
+	t.Run("back", func(t *testing.T) {
+		a, x, _ := unsaved(t)
+		x.click("back")
+		x.waitOn("leave-anyway")
+		x.click("leave-anyway")
+		x.waitOn("open")
+		if a.current() != nil || x.on("leave-anyway") {
+			t.Error("the project is still open")
+		}
+	})
+	t.Run("close", func(t *testing.T) {
+		a, x, _ := unsaved(t)
+		var closed atomic.Int32
+		a.LeaveThen(func() { closed.Add(1) })
+		x.waitOn("leave-anyway")
+		if closed.Load() != 0 {
+			t.Fatal("the window is closed")
+		}
+		x.click("leave-anyway")
+		x.wait(func() bool { return closed.Load() == 1 })
+	})
+	t.Run("switch", func(t *testing.T) {
+		a, x, _ := unsaved(t)
+		a.OpenProject(newProject(t, "second"))
+		x.waitOn("leave-anyway")
+		x.waitProject("shop")
+		x.click("leave-anyway")
+		x.waitProject("second")
+		if x.on("leave-anyway") {
+			t.Error("the question is still there")
+		}
+	})
+}
+
+// A double click, or closing the window right after Back.
+func TestOneLeaveAtATime(t *testing.T) {
+	a, x, _ := unsaved(t)
+	release := hold(t, a.current())
+	var closed atomic.Int32
+	for range 3 {
+		a.LeaveThen(func() { closed.Add(1) })
+	}
+	release()
+	x.waitOn("leave-anyway")
+	x.click("leave-anyway")
+	x.waitOn("open")
+	x.wait(func() bool { return closed.Load() > 0 })
+	if closed.Load() != 1 {
+		t.Errorf("left %d times", closed.Load())
+	}
+}
+
+func TestLeavingIsShown(t *testing.T) {
+	c := testConfig(t)
+	c.Path = newProject(t, "shop")
+	a, x := start(t, c)
+	x.waitOn("project-name")
+	release := hold(t, a.current())
+	x.click("back")
+	x.waitText("Closing shop")
+	if x.on("project-name") || x.on("cancel-opening") {
+		t.Error("the project can still be used")
+	}
+	release()
+	x.waitOn("open")
+	if x.on("loading") {
+		t.Error("still loading")
+	}
+}
+
+func TestNewerRequestDuringASwitch(t *testing.T) {
+	c := testConfig(t)
+	c.Path = newProject(t, "first")
+	second := newProject(t, "second")
+	gate := make(chan struct{})
+	a, x := start(t, c, slowOpen(map[string]chan struct{}{"slow": gate}, func(string, *workspace.Workspace) {}))
+	switching := func() {
+		t.Helper()
+		a.OpenProject(second)
+		x.wait(func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.leaves > 0 })
+	}
+
+	// Back to the one that is being left.
+	x.waitProject("first")
+	release := hold(t, a.current())
+	switching()
+	a.OpenProject(c.Path)
+	release()
+	x.waitProject("first")
+
+	// Another one, which is then cancelled.
+	release = hold(t, a.current())
+	switching()
+	a.OpenProject(newProject(t, "slow"))
+	x.waitOn("cancel-opening")
+	x.click("cancel-opening")
+	if x.on("project-name") || x.on("open") || !x.on("loading") {
+		t.Error("the project can be used while it is closed")
+	}
+	release()
+	x.waitOn("open")
+	if a.current() != nil {
+		t.Error("a project is open behind the start page")
+	}
+	close(gate)
+}
+
+func TestCreateButCannotLeave(t *testing.T) {
+	a, x, _ := unsaved(t)
+	folder := t.TempDir()
+	a.OpenProject(folder)
+	x.waitOn("create")
+	a.create.export.Set("tr")
+	a.create.languages.Set([]string{"en"})
+	x.click("create")
+	x.waitOn("leave-anyway")
+	x.waitProject("shop")
+	x.waitText("new project in " + folder)
+	if !slices.ContainsFunc(a.recent.Get(), func(p recentProject) bool { return p.Path == folder }) {
+		t.Error("the new project is not in the list")
+	}
+	x.click("leave-anyway")
+	x.waitProject(filepath.Base(folder))
+}
+
+func TestNoFolderForDrafts(t *testing.T) {
+	c := testConfig(t)
+	c.Path = newProject(t, "shop")
+	_, x := start(t, c)
+	x.waitOn("project-name")
+	if x.on("no-drafts") {
+		t.Error("a notice without a reason")
+	}
+
+	c.StateDir = ""
+	c.SettingsErr = errors.New("$HOME is not defined")
+	a, x := start(t, c)
+	x.waitOn("project-name")
+	x.waitText("not protected")
+	must(t, a.current().ws.SetText("one", "fr", workspace.FormOne, "Un"))
+	x.click("back")
+	x.waitOn("leave-anyway")
+	x.click("leave-anyway")
+	x.waitOn("open")
+}

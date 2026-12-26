@@ -128,10 +128,22 @@ func message(err error) string {
 // detail quotes an error in the words of the layers below, which are English.
 func detail(err error) string { return fmt.Sprintf(lokyn.L("Details: %s"), err) }
 
-// leaveMessage is for edits that would be lost by leaving the project.
-func leaveMessage(err error) string {
-	return lokyn.L("The project was not closed, because your edits that are not exported could not be saved for later. If you leave again, they are lost.") +
-		"\n" + detail(err)
+// leaveMessage tells what would be lost by leaving a project.
+func leaveMessage(q *leaveQuestion) string {
+	text := fmt.Sprintf(lokyn.L("%s was not closed, because its edits that are not exported could not be saved for later. If you leave anyway, these edits are lost."), q.name) +
+		"\n" + detail(q.err)
+	if q.created != "" {
+		text = fmt.Sprintf(lokyn.L("The new project in %s was created."), q.created) + "\n" + text
+	}
+	return text
+}
+
+// noDraftsText warns that nothing is saved for later, or is empty.
+func (a *App) noDraftsText() string {
+	if a.config.StateDir != "" {
+		return ""
+	}
+	return lokyn.L("Edits that are not exported are not protected, because your user folder was not found. Export often.")
 }
 
 // leftOutText describes an edit that could not be restored.

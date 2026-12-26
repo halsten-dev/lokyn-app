@@ -26,6 +26,8 @@ var (
 	ErrDraftPending = errors.New("new edits are not saved for recovery until the earlier draft is restored or discarded")
 	// ErrDraftIncomplete names the parts of a draft that could not be restored.
 	ErrDraftIncomplete = errors.New("a part of the draft does not fit the project any more")
+
+	errNoDraftDir = errors.New("there is no folder for recovery drafts; export the edits first")
 )
 
 const (
@@ -297,7 +299,7 @@ func carriedTexts(saved, base *state, langs []engine.Lang) engine.KeyLangMap {
 
 // DiscardDraft removes the draft, be it of an earlier session or of the current edits.
 // Those stay, but have no draft until the next one. A draft of a newer version of the
-// app stays, but Close then reports no unsaved edits.
+// app stays, but Close then succeeds.
 func (w *Workspace) DiscardDraft() error {
 	d := &w.draft
 	err := func() error {
@@ -350,9 +352,21 @@ func (w *Workspace) scheduleDraft() {
 	})
 }
 
+// draftIsCurrent reports whether no edit would be lost by closing now. Called with mu.
+func (w *Workspace) draftIsCurrent() bool {
+	d := &w.draft
+	switch {
+	case d.discarded == w.current:
+		return true
+	case d.path == "" || d.blocked:
+		return w.current == w.saved
+	}
+	return d.synced == w.version()
+}
+
 // syncDraft writes the draft of the current edits, or removes it if there are none. It
-// reports whether that made a difference to DraftError. In the background it does
-// nothing any more once the project is closed.
+// reports whether that made a difference to DraftError. It does nothing any more once the
+// project is closed.
 func (w *Workspace) syncDraft(background bool) (changed bool, err error) {
 	d := &w.draft
 	d.working.Lock()
@@ -363,11 +377,18 @@ func (w *Workspace) syncDraft(background bool) (changed bool, err error) {
 		d.timer = nil // Edits from here on need another one.
 	}
 	now := w.version()
-	if d.path == "" || background && d.closed || d.discarded == w.current || d.synced == now {
+	if d.closed || d.discarded == w.current || d.synced == now {
 		w.mu.Unlock()
 		return false, nil
 	}
 	d.discarded = nil
+	if d.path == "" {
+		defer w.mu.Unlock()
+		if w.current != w.saved && !background {
+			return false, errNoDraftDir
+		}
+		return false, nil
+	}
 	if d.blocked {
 		defer w.mu.Unlock()
 		if w.current != w.saved {

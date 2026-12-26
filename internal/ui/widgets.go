@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 )
 
@@ -40,4 +43,38 @@ func fieldError(id string, text fluidui.Ref[string]) fluidui.Element {
 
 func filled(text fluidui.Ref[string]) fluidui.Ref[bool] {
 	return fluidui.Computed(text, func(text string) bool { return text != "" })
+}
+
+// openRows makes a list with Select open its selected row by Enter or a click, while the
+// arrow keys only select. OnRow would not do: it also runs for the arrow keys, and not
+// again for a row that is selected already.
+func openRows(list fluidui.Element, open func()) fluidui.Element {
+	rows := list.Widget.ID + ":row:"
+	list.Widget.OnPointer = func(e fluidui.PointerEvent) bool {
+		// The row was told before, and is selected. A control in it has a longer ID.
+		slot, ok := strings.CutPrefix(e.Target, rows)
+		if e.Phase == fluidui.PointerPress && ok && !strings.Contains(slot, ":") {
+			open()
+		}
+		return false
+	}
+	// A row does not pass Enter on. The list makes the rows as it needs them and then
+	// uses them again for other values.
+	ready := 0
+	return list.WithBeforeLayout(func(ui *fluidui.UI, _ *fluidui.Widget) {
+		for ; ; ready++ {
+			row, ok := ui.Lookup(rows + strconv.Itoa(ready))
+			if !ok {
+				return
+			}
+			selects := row.OnKey
+			row.OnKey = func(key fluidui.Key, mods fluidui.Modifiers) bool {
+				handled := selects(key, mods)
+				if handled && key == fluidui.KeyEnter {
+					open()
+				}
+				return handled
+			}
+		}
+	})
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/halsten-dev/lokyn"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
@@ -27,40 +28,39 @@ func (p recentProject) String() string { return filepath.Base(p.Path) }
 func (a *App) startPage() fluidui.Element {
 	hasRecent := fluidui.Computed(a.recent, func(all []recentProject) bool { return len(all) > 0 })
 	hasNone := fluidui.Computed(hasRecent, func(some bool) bool { return !some })
-	list := fluidui.List(a.recent, a.recentRow).ID("recent").
-		Key(func(p recentProject) string { return p.Path }).
-		OnRow(func(p recentProject) error {
-			a.OpenProject(p.Path)
-			return nil
-		})
-	unreadable := ""
+	chosen := fluidui.NewProperty(recentProject{})
+	list := openRows(fluidui.List(a.recent, a.recentRow).ID("recent").
+		Key(func(p recentProject) string { return p.Path }).Select(chosen).Element,
+		func() { a.OpenProject(chosen.Get().Path) })
+	var problems []string
 	if a.config.SettingsErr != nil {
-		unreadable = lokyn.L("The app settings could not be read. The app uses its defaults and does not save anything over them until you save the settings.") +
-			"\n" + detail(a.config.SettingsErr)
+		problems = append(problems, lokyn.L("The app settings could not be read. The app uses its defaults and does not save anything over them until you save the settings.")+
+			"\n"+detail(a.config.SettingsErr))
+	}
+	if text := a.noDraftsText(); text != "" {
+		problems = append(problems, text)
 	}
 
-	return fluidui.FlexColumn(
-		fluidui.FlexColumn(
-			fluidui.FlexRow(
-				fluidui.FlexColumn(
-					title("Lokyn"),
-					fluidui.Text(lokyn.L("Translate the texts of your program.")).Muted(),
-				).Gap(4).Grow(1).Basis(fluidui.Px(0)),
-				fluidui.Button(lokyn.L("Settings")).ID("open-settings").Variant(fluidui.Ghost).
-					OnClick(func() { a.show(pageSettings) }),
-			).Gap(16).Align(fluidui.AlignStart).NoShrink(),
-			notice("settings-problem", fluidui.ToneWarning, fluidui.NewProperty(unreadable)),
-			fluidui.FlexRow(
-				fluidui.Button(lokyn.L("Open folder…")).ID(openButton).OnClick(a.pickFolder),
-			).NoShrink(),
-			fluidui.Text(lokyn.L("Choose the folder of a program that uses the Lokyn library. If it has no project yet, you can create one.")).
-				ID("start-hint").Muted().NoShrink().BindVisible(hasNone),
+	return column(
+		fluidui.FlexRow(
 			fluidui.FlexColumn(
-				fluidui.Text(lokyn.L("Recent projects")).Weight(600).NoShrink(),
-				list.Fluid().Grow(1).MinHeight(fluidui.Px(0)),
-			).Gap(8).Grow(1).MinHeight(fluidui.Px(0)).Fluid().BindVisible(hasRecent),
-		).Gap(20).Fluid().MaxWidth(fluidui.Px(contentWidth)).Grow(1).MinHeight(fluidui.Px(0)),
-	).Fill().Align(fluidui.AlignCenter).Padding(32, 24, 24, 24)
+				title("Lokyn"),
+				fluidui.Text(lokyn.L("Translate the texts of your program.")).Muted(),
+			).Gap(4).Grow(1).Basis(fluidui.Px(0)),
+			fluidui.Button(lokyn.L("Settings")).ID("open-settings").Variant(fluidui.Ghost).
+				OnClick(func() { a.show(pageSettings) }),
+		).Gap(16).Align(fluidui.AlignStart).Fluid(),
+		notice("settings-problem", fluidui.ToneWarning, fluidui.NewProperty(strings.Join(problems, "\n"))),
+		fluidui.FlexRow(
+			fluidui.Button(lokyn.L("Open folder…")).ID(openButton).OnClick(a.pickFolder),
+		),
+		fluidui.Text(lokyn.L("Choose the folder of a program that uses the Lokyn library. If it has no project yet, you can create one.")).
+			ID("start-hint").Muted().BindVisible(hasNone),
+		fluidui.FlexColumn(
+			fluidui.Text(lokyn.L("Recent projects")).Weight(600),
+			list.Fluid(),
+		).Gap(8).Fluid().BindVisible(hasRecent),
+	)
 }
 
 func (a *App) recentRow(p recentProject) fluidui.Element {

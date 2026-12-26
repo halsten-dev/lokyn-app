@@ -59,7 +59,7 @@ func main() {
 					content.OpenProject(dir)
 				}
 				if w := win.Load(); w != nil {
-					w.Restore()
+					w.UnMinimise() // Restore would also undo a maximised window.
 					w.Show()
 					w.Focus()
 				}
@@ -80,12 +80,10 @@ func main() {
 			return
 		}
 		e.Cancel()
-		go func() { // Leaving waits for running work, and the window must not freeze.
-			if content.Leave() == nil {
-				left.Store(true)
-				w.Close()
-			}
-		}()
+		content.LeaveThen(func() {
+			left.Store(true)
+			w.Close()
+		})
 	})
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

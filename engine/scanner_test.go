@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -290,5 +292,42 @@ func use(dynamic string) {
 	}
 	if len(result.Vars) != 1 || !reflect.DeepEqual(places(result.Vars[0].Uses), []place{{"a.go", 8, 5}}) {
 		t.Fatalf("vars = %+v", result.Vars)
+	}
+}
+
+// countdown is a context that ends after it was asked some times.
+type countdown struct {
+	context.Context
+	left int
+}
+
+func (c *countdown) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestScanCancelled(t *testing.T) {
+	root := t.TempDir()
+	writeSource(t, root, "a/a.go", goHeader+"var x = lokyn.L(\"a\")\n")
+	writeSource(t, root, "b/b.go", goHeader+"var x = lokyn.L(\"b\")\n")
+	s := NewScanner(root)
+	scan(t, s)
+	writeSource(t, root, "a/a.go", "package") // Only the last good version has the key.
+	cancelled := 0
+	for asked := 0; ; asked++ { // At every place where it can happen.
+		result, err := s.ScanContext(&countdown{t.Context(), asked})
+		if err == nil {
+			requireKeys(t, result, "a", "b")
+			break
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		cancelled++
+	}
+	if cancelled < 5 {
+		t.Errorf("asked only %d times", cancelled)
 	}
 }

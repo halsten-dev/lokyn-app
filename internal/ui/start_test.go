@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
 
 	"github.com/halsten-dev/lokyn-app/internal/settings"
 )
@@ -116,6 +119,90 @@ func TestSettingsPage(t *testing.T) {
 	x.waitOn("open")
 }
 
+// Arrows only move in the list. Enter opens, as a click does, also a second time.
+func TestRecentByKeyboard(t *testing.T) {
+	c := testConfig(t)
+	gone := filepath.Join(t.TempDir(), "gone")
+	c.Settings.Recent = []string{gone, newProject(t, "shop"), newProject(t, "blog")}
+	_, x := start(t, c)
+	x.key(fluidui.KeyTab, fluidui.Modifiers{})
+	x.key(fluidui.KeyDown, fluidui.Modifiers{})
+	x.key(fluidui.KeyDown, fluidui.Modifiers{})
+	x.key(fluidui.KeyHome, fluidui.Modifiers{})
+	if x.on("loading") || !x.on("open") || x.on("problem") {
+		t.Fatal("moving opened a project")
+	}
+	x.key(fluidui.KeyEnter, fluidui.Modifiers{})
+	x.waitText(gone + " does not exist")
+	for range 2 {
+		x.click("problem-dismiss")
+		x.inRow("gone", "name")
+		x.waitText(gone + " does not exist")
+	}
+
+	x.key(fluidui.KeyDown, fluidui.Modifiers{})
+	x.key(fluidui.KeyEnter, fluidui.Modifiers{})
+	x.waitOn("project-name")
+	if text := x.find("project-name").Text; text != "shop" {
+		t.Errorf("project %q", text)
+	}
+}
+
+// reach goes to a control with Tab and checks that it is then in the window.
+func (x *harness) reach(id string) {
+	x.t.Helper()
+	for range 60 {
+		x.key(fluidui.KeyTab, fluidui.Modifiers{})
+		if x.ui.Focused() == id {
+			b, view := x.find(id).Bounds, x.ui.Viewport
+			if b.X < 0 || b.Y < 0 || b.X+b.W > view.W || b.Y+b.H > view.H || b.W == 0 || b.H == 0 {
+				x.t.Errorf("%s is at %+v", id, b)
+			}
+			return
+		}
+	}
+	x.t.Errorf("Tab does not reach %s", id)
+}
+
+func TestSmallWindowWithNotices(t *testing.T) {
+	c := testConfig(t)
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
+		c.Settings.Recent = append(c.Settings.Recent, "/"+name)
+	}
+	c.SettingsErr = errors.New(strings.Repeat("some reason that is long ", 5))
+	c.StateDir = ""
+	a := New(c)
+	x := mount(t, 480, 400, a.Content())
+	a.Attach(x.ui)
+	x.settle()
+	a.fail(errors.New(strings.Repeat("another reason ", 12)))
+	a.askLeave(&leaveQuestion{err: errors.New(strings.Repeat("a third reason ", 12)), name: "shop"})
+	for page, ids := range map[string][]string{
+		pageStart:     {"open", "open-settings"},
+		pageCreate:    {"export", "languages::input", "create", "create-back"},
+		pageWorkspace: {"back"},
+		pageSettings:  {"settings-back"},
+	} {
+		a.page.Set(page)
+		x.settle()
+		for _, id := range append(ids, "problem-dismiss", "leave-anyway", "leave-stay") {
+			x.reach(id)
+		}
+	}
+
+	// The last recent project too.
+	a.page.Set(pageStart)
+	x.settle()
+	x.reach("open")
+	for !strings.HasPrefix(x.ui.Focused(), "recent:row:") {
+		x.key(fluidui.KeyTab, fluidui.Modifiers{})
+	}
+	x.key(fluidui.KeyEnd, fluidui.Modifiers{})
+	if b := x.findRow("recent", "name", "j").Bounds; b.Y < 0 || b.Y+b.H > 400 {
+		t.Errorf("the last project is at %+v", b)
+	}
+}
+
 func TestSmallWindow(t *testing.T) {
 	c := testConfig(t)
 	c.Settings.Recent = []string{"/a", "/b", "/c", "/d", "/e", "/f", "/g"}
@@ -131,7 +218,7 @@ func TestSmallWindow(t *testing.T) {
 	x.settle()
 	inside("open")
 	inside("open-settings")
-	inside("recent")
+	inside(strings.TrimSuffix(x.findRow("recent", "name", "b").ID, ":name"))
 	a.showCreate(t.TempDir())
 	a.page.Set(pageCreate)
 	x.settle()

@@ -73,6 +73,7 @@ func (a *App) workspacePage() fluidui.Element {
 				BindText(text(func(v projectView) string { return v.Name })).Grow(1).Basis(fluidui.Px(0)),
 			fluidui.Button(lokyn.L("Back")).ID(backButton).Variant(fluidui.Outline).OnClick(a.back),
 		).Gap(16).Align(fluidui.AlignCenter).Fluid(),
+		notice("no-drafts", fluidui.ToneWarning, fluidui.NewProperty(a.noDraftsText())),
 		notice("watching", fluidui.ToneNone, a.watching, rescan("rescan")),
 		notice("scanning", fluidui.ToneWarning, a.scanning, rescan("rescan-failed")),
 		notice("outside", fluidui.ToneWarning, outside),

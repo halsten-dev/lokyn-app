@@ -50,6 +50,8 @@ type App struct {
 	loading     *fluidui.Property[string] // What is being opened, for the user, or empty.
 	cancellable *fluidui.Property[bool]
 	problem     *fluidui.Property[string] // Why the last action failed, or empty.
+	// leaveProblem is the text of question, or empty.
+	leaveProblem *fluidui.Property[string]
 
 	recent *fluidui.Property[[]recentProject]
 	create createForm
@@ -70,8 +72,12 @@ type App struct {
 
 	mu       sync.Mutex // Guards what follows and is only held for a moment.
 	settings settings.Settings
-	opening  int // Counts the requests to open a project. Only the newest one matters.
+	opening  int    // Counts the requests to open a project. Only the newest one matters.
+	waiting  bool   // The newest request has not ended.
+	next     string // The page to show once nothing is opened or left, or empty for the current one.
+	leaves   int    // How often a project is being left, or is about to be.
 	session  *session
+	question *leaveQuestion
 
 	// Replaced by tests.
 	openWorkspace func(dir string, o workspace.Options) (*workspace.Workspace, error)
@@ -86,6 +92,7 @@ func New(c Config) *App {
 		loading:       fluidui.NewProperty(""),
 		cancellable:   fluidui.NewProperty(false),
 		problem:       fluidui.NewProperty(""),
+		leaveProblem:  fluidui.NewProperty(""),
 		recent:        fluidui.NewProperty([]recentProject(nil)),
 		create:        newCreateForm(),
 		view:          fluidui.NewProperty(projectView{}),
@@ -117,6 +124,10 @@ func (a *App) Attach(ui *fluidui.UI) {
 	}
 }
 
+// minPageHeight is what the notices leave to the page. If the window is too small for
+// both, all of it scrolls.
+const minPageHeight = 280
+
 // Content is everything in the window.
 func (a *App) Content() fluidui.Element {
 	pages := fluidui.Pages(a.page).
@@ -125,12 +136,15 @@ func (a *App) Content() fluidui.Element {
 		Page(pageWorkspace, a.workspacePage()).
 		Page(pageSettings, a.settingsPage())
 	return fluidui.FlexColumn(
-		notice("problem", fluidui.ToneDestructive, a.problem,
-			fluidui.Button(lokyn.L("Close")).ID("problem-dismiss").Variant(fluidui.Ghost).Small().
-				OnClick(func() { a.problem.Set("") })).Margin(16, 24, 0, 24),
-		a.loadingPanel(),
-		fluidui.FlexColumn(pages).Fluid().Grow(1).MinHeight(fluidui.Px(0)).
-			BindVisible(fluidui.Computed(a.loading, func(what string) bool { return what == "" })),
+		fluidui.ScrollArea(fluidui.FlexColumn(
+			notice("problem", fluidui.ToneDestructive, a.problem,
+				fluidui.Button(lokyn.L("Close")).ID("problem-dismiss").Variant(fluidui.Ghost).Small().
+					OnClick(func() { a.problem.Set("") })).Margin(16, 24, 0, 24),
+			a.leaveNotice(),
+			a.loadingPanel(),
+			fluidui.FlexColumn(pages).Fluid().Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(minPageHeight)).
+				BindVisible(fluidui.Computed(a.loading, func(what string) bool { return what == "" })),
+		).Fluid().MinHeight(fluidui.Percent(100))).Fill(),
 		a.discardDialog(),
 	).Fill()
 }

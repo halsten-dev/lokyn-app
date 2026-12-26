@@ -132,7 +132,8 @@ func TestOnlyExportWrites(t *testing.T) {
 	_, err = w.CheckExport()
 	must(t, err)
 	requireChanged(t, w, false)
-	must(t, w.Close())
+	_ = w.Close() // There are edits and no drafts.
+	w.Abandon()
 	requireSnapshot(t, root, before)
 }
 

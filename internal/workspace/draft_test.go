@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -625,5 +626,93 @@ func TestLeftOutIsACopyWithEveryForm(t *testing.T) {
 	again := w.LeftOut()[0]
 	if text := again.Texts[0]; text.Extra["few"] != "Peu" || text.OneValue != "Un" || *again.RenamedFrom != typo {
 		t.Errorf("a change of the result reached the workspace: %v", again)
+	}
+}
+
+// A project that cannot be closed goes on as if nobody had tried.
+func TestCloseFailsAndIsTriedAgain(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a", "b"))})
+	dir := filepath.Join(t.TempDir(), "state")
+	synctest.Test(t, func(t *testing.T) {
+		w, err := Open(root, Options{DraftDir: dir})
+		must(t, err)
+		var told atomic.Int32
+		w.OnChange(func() { told.Add(1) })
+		must(t, os.WriteFile(dir, nil, 0o600)) // No folder, so no draft can be written.
+		must(t, w.SetText("a", "en", FormOne, "A"))
+		for range 2 {
+			if w.Close() == nil {
+				t.Fatal("closed without a draft")
+			}
+		}
+		if w.DraftError() == nil {
+			t.Error("no draft error")
+		}
+
+		must(t, os.Remove(dir))
+		before := told.Load()
+		must(t, w.SetText("b", "en", FormOne, "B"))
+		if told.Load() == before {
+			t.Error("not notified any more")
+		}
+		time.Sleep(2 * draftDelay)
+		synctest.Wait()
+		requireDraft(t, w, true)
+		must(t, w.SetText("b", "en", FormOne, "B2"))
+		must(t, w.Close())
+
+		again, err := Open(root, Options{DraftDir: dir})
+		must(t, err)
+		must(t, again.RestoreDraft())
+		requireTexts(t, again, "a", "en=A fr=")
+		requireTexts(t, again, "b", "en=B2 fr=")
+		must(t, again.Close())
+	})
+}
+
+func TestAbandon(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a"))})
+	dir := filepath.Join(t.TempDir(), "state")
+	synctest.Test(t, func(t *testing.T) {
+		w, err := Open(root, Options{DraftDir: dir})
+		must(t, err)
+		must(t, w.SetText("a", "en", FormOne, "A"))
+		flush(t, w)
+		must(t, w.SetText("a", "en", FormOne, "B"))
+		w.Abandon()
+		must(t, w.Close())
+		time.Sleep(2 * draftDelay)
+		synctest.Wait()
+
+		// What had been saved before stays.
+		again, err := Open(root, Options{DraftDir: dir})
+		must(t, err)
+		must(t, again.RestoreDraft())
+		requireTexts(t, again, "a", "en=A fr=")
+		must(t, again.Close())
+	})
+}
+
+func TestCloseWithoutDrafts(t *testing.T) {
+	w := openDraft(t, newProject(t, files{"a.go": source(calls("a"))}), "")
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	if w.Close() == nil {
+		t.Error("the edits are lost without a word")
+	}
+	w.Undo()
+	must(t, w.Close())
+}
+
+func TestCancelledRescan(t *testing.T) {
+	w := openFiles(t, files{"a.go": source(calls("a"))})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	told := false
+	w.OnChange(func() { told = true })
+	if err := w.RescanContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v", err)
+	}
+	if told || len(w.Broken()) != 0 {
+		t.Error("a cancelled scan left a trace")
 	}
 }

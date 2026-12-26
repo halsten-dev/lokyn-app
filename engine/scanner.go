@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"go/parser"
 	"io/fs"
@@ -65,7 +66,11 @@ func NewScanner(root string) *Scanner {
 }
 
 // Scan reads the whole tree. It fails only if the root is unreadable.
-func (s *Scanner) Scan() (ScanResult, error) {
+func (s *Scanner) Scan() (ScanResult, error) { return s.ScanContext(context.Background()) }
+
+// ScanContext is a Scan that ends early with the error of ctx when ctx does. Then the
+// scanner is as it was before.
+func (s *Scanner) ScanContext(ctx context.Context) (ScanResult, error) {
 	root, err := filepath.Abs(s.root)
 	if err != nil {
 		return ScanResult{}, err
@@ -101,6 +106,9 @@ func (s *Scanner) Scan() (ScanResult, error) {
 	}
 
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if path == root && err != nil {
 			return err
 		}
@@ -142,8 +150,10 @@ func (s *Scanner) Scan() (ScanResult, error) {
 	if err != nil {
 		return ScanResult{}, err
 	}
+	if err := source.discover(ctx, &result.Keys, &result.Vars); err != nil {
+		return ScanResult{}, err
+	}
 	s.good = good
-	source.discover(&result.Keys, &result.Vars)
 	for _, key := range result.Keys {
 		sortUses(key.Uses)
 	}

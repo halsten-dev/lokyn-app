@@ -8,6 +8,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 
 	"github.com/halsten-dev/lokyn-app/engine"
+	"github.com/halsten-dev/lokyn-app/internal/settings"
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
@@ -104,11 +105,14 @@ func (a *App) createProject() {
 	n := a.begin(lokyn.L("Creating the project…"), false)
 	go func() {
 		w, err := workspace.Create(folder, export, languages, a.options())
-		if err == nil {
-			a.adopt(n, w)
-		} else if a.finish(n, pageCreate) {
-			a.fail(err)
+		if err != nil {
+			a.finish(n, pageCreate, func() { a.fail(err) })
+			return
 		}
+		// It exists now, whether it can be shown or not.
+		root := w.Project().LocationPath
+		a.updateSettings(func(s *settings.Settings) { s.AddRecent(root) })
+		a.adopt(n, w, root)
 	}()
 }
 

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -184,9 +185,12 @@ func (s *goSource) add(path string, file *ast.File) {
 	p.files = append(p.files, file)
 }
 
-// discover adds the keys and expressions of all the files.
-func (s *goSource) discover(keys *DiscoveredKeys, vars *DiscoveredVars) {
-	for _, p := range s.ordered {
+// discover adds the keys and expressions of all the files, or fails when ctx ends.
+func (s *goSource) discover(ctx context.Context, keys *DiscoveredKeys, vars *DiscoveredVars) error {
+	for _, p := range s.ordered { // This takes most of the time.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		_, _ = s.Import(p.path) // Fails only for a cycle, which cannot start here.
 	}
 
@@ -268,6 +272,7 @@ func (s *goSource) discover(keys *DiscoveredKeys, vars *DiscoveredVars) {
 			trace(call.call.Args[index], call, plural, 0)
 		}
 	}
+	return nil
 }
 
 // location is where expr, an argument of call, is written.

@@ -53,18 +53,11 @@ func (s *session) stop() {
 	s.running.Wait()
 }
 
-// begins lets a session work: it follows the workspace and the files.
+// begins lets a session work, also again after it was stopped.
 func (a *App) begins(s *session) {
 	s.mu.Lock()
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.mu.Unlock()
-	s.ws.OnChange(func() {
-		a.refresh(s)
-		select {
-		case s.changed <- struct{}{}:
-		default:
-		}
-	})
 	a.refresh(s)
 	s.run(func(ctx context.Context) { a.watch(ctx, s) })
 }
@@ -82,16 +75,14 @@ func (a *App) watch(ctx context.Context, s *session) {
 			a.watching.Set("")
 			var err error
 			stop, err = a.startWatch(s.root, []string{engine.PROJECT_DIR_NAME, filepath.FromSlash(folder)},
-				func(kind watch.Kind) { a.filesChanged(s, kind) })
+				func(kind watch.Kind) { a.filesChanged(ctx, s, kind) })
 			if err != nil {
 				stop = func() {}
 				a.watching.Set(watchMessage(err))
 			}
 			// What changed before the watching began was not told.
 			a.checkDisk(s)
-			if ctx.Err() == nil {
-				a.rescan(s)
-			}
+			a.rescan(ctx, s)
 		}
 		select {
 		case <-ctx.Done():
@@ -101,10 +92,10 @@ func (a *App) watch(ctx context.Context, s *session) {
 	}
 }
 
-func (a *App) filesChanged(s *session, kind watch.Kind) {
+func (a *App) filesChanged(ctx context.Context, s *session, kind watch.Kind) {
 	switch kind {
 	case watch.Sources:
-		a.rescan(s)
+		a.rescan(ctx, s)
 	case watch.ProjectFiles:
 		a.checkDisk(s)
 	case watch.Incomplete:
@@ -112,11 +103,14 @@ func (a *App) filesChanged(s *session, kind watch.Kind) {
 	}
 }
 
-func (a *App) rescan(s *session) {
-	if err := s.ws.Rescan(); err != nil {
-		a.scanning.Set(message(err))
-	} else {
+// rescan ends early with ctx, so that nobody waits for a result that is not needed.
+func (a *App) rescan(ctx context.Context, s *session) {
+	err := s.ws.RescanContext(ctx)
+	switch {
+	case err == nil:
 		a.scanning.Set("")
+	case ctx.Err() == nil:
+		a.scanning.Set(message(err))
 	}
 }
 
@@ -132,9 +126,9 @@ func (a *App) checkDisk(s *session) {
 // rescanNow is for the user, who also expects changed project files to be noticed.
 func (a *App) rescanNow() {
 	if s := a.current(); s != nil {
-		s.run(func(context.Context) {
+		s.run(func(ctx context.Context) {
 			a.checkDisk(s)
-			a.rescan(s)
+			a.rescan(ctx, s)
 		})
 	}
 }

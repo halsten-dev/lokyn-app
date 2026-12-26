@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -652,7 +653,7 @@ func TestExpressionInactiveLinks(t *testing.T) {
 	requireInactive(t, w, "[b]", "[] ignored")
 
 	good := w.scan
-	w.scan = func() (engine.ScanResult, error) { return engine.ScanResult{}, errors.New("no access") }
+	w.scan = func(context.Context) (engine.ScanResult, error) { return engine.ScanResult{}, errors.New("no access") }
 	_ = w.Rescan()
 	requireInactive(t, w)
 	w.scan = good

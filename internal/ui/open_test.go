@@ -172,23 +172,6 @@ func TestLeaveWaitsForTheJobAndKeepsEdits(t *testing.T) {
 	must(t, w.Close())
 }
 
-func TestLeaveKeepsWhatCannotBeSaved(t *testing.T) {
-	c := testConfig(t)
-	c.StateDir = filepath.Join(c.StateDir, "file")
-	c.Path = newProject(t, "shop")
-	a, x := start(t, c)
-	x.waitOn("project-name")
-	must(t, os.WriteFile(c.StateDir, nil, 0o600)) // No folder, so no draft can be written.
-	must(t, a.current().ws.SetText("one", "fr", workspace.FormOne, "Un"))
-	x.click("back")
-	x.waitText("leave again")
-	if !x.on("project-name") || !a.current().ws.Dirty() {
-		t.Error("the edits are gone")
-	}
-	x.click("back")
-	x.waitOn("open")
-}
-
 // fakeWatch stands for watch.Start.
 type fakeWatch struct {
 	mu      sync.Mutex

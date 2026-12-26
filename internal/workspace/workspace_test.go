@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -275,7 +276,7 @@ func TestBrokenFiles(t *testing.T) {
 func TestFailedRescan(t *testing.T) {
 	w := openFiles(t, files{"a.go": source(`lokyn.L("a")`), "tr/en.json": `{"old": "Old"}`})
 	good, failure := w.scan, errors.New("no access")
-	w.scan = func() (engine.ScanResult, error) { return engine.ScanResult{}, failure }
+	w.scan = func(context.Context) (engine.ScanResult, error) { return engine.ScanResult{}, failure }
 	must(t, w.SetText("a", "en", FormOne, "A"))
 	if err := w.Rescan(); !errors.Is(err, failure) || !strings.Contains(err.Error(), w.Project().LocationPath) {
 		t.Errorf("error = %v", err)
@@ -448,7 +449,7 @@ func TestEditsDuringAScan(t *testing.T) {
 	w := openFiles(t, files{"a.go": source(`lokyn.L("a")`)})
 	started, finish := make(chan bool), make(chan string)
 	var active atomic.Int32
-	w.scan = func() (engine.ScanResult, error) {
+	w.scan = func(context.Context) (engine.ScanResult, error) {
 		if active.Add(1) > 1 {
 			t.Error("two scans overlap")
 		}

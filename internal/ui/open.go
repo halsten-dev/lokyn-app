@@ -20,8 +20,7 @@ func (a *App) OpenProject(dir string) {
 	n := a.begin(fmt.Sprintf(lokyn.L("Opening %s…"), filepath.Base(dir)), true)
 	go func() {
 		root, err := projectFolder(dir)
-		if err == nil && a.isOpen(root) {
-			a.finish(n, pageWorkspace)
+		if err == nil && a.showIfOpen(n, root) {
 			return
 		}
 		var w *workspace.Workspace
@@ -30,19 +29,29 @@ func (a *App) OpenProject(dir string) {
 		}
 		switch {
 		case errors.Is(err, engine.ErrNoProject):
-			if a.isNewest(n) {
-				a.showCreate(root)
-				a.finish(n, pageCreate)
-			}
+			a.finish(n, pageCreate, func() { a.showCreate(root) })
 		case err != nil:
-			if a.finish(n, "") {
-				a.fail(err)
+			if a.finish(n, "", func() { a.fail(err) }) {
 				a.checkRecent()
 			}
 		default:
-			a.adopt(n, w)
+			if a.adopt(n, w, "") {
+				a.updateSettings(func(s *settings.Settings) { s.AddRecent(root) })
+			}
 		}
 	}()
+}
+
+// showIfOpen ends the request n if root is the open project. It first waits for a switch
+// that is on its way, since that may be about to close it.
+func (a *App) showIfOpen(n int, root string) bool {
+	a.switching.Lock()
+	defer a.switching.Unlock()
+	if !a.isOpen(root) {
+		return false
+	}
+	a.finish(n, pageWorkspace)
+	return true
 }
 
 func (a *App) options() workspace.Options { return workspace.Options{DraftDir: a.config.StateDir} }
@@ -88,35 +97,47 @@ func (a *App) begin(what string, cancellable bool) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.opening++
+	a.waiting, a.next = true, ""
 	a.problem.Set("")
+	a.askLeave(nil)
 	a.cancellable.Set(cancellable)
 	a.loading.Set(what)
 	return a.opening
 }
 
-func (a *App) isNewest(n int) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.opening == n
-}
-
-// finish ends a request and shows a page, or the one from before if page is empty. It
-// does nothing and returns false if there is a newer request.
-func (a *App) finish(n int, page string) bool {
+// finish ends a request, with a page to show, or the one from before if page is empty.
+// It does nothing and returns false if there is a newer request. Otherwise it calls
+// prepare first, which must not lock mu.
+func (a *App) finish(n int, page string, prepare ...func()) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.opening != n {
 		return false
 	}
+	for _, f := range prepare {
+		f()
+	}
+	a.waiting, a.next = false, page
+	a.settle()
+	return true
+}
+
+// settle shows a page again once no project is being opened or left. Whether that is the
+// start page or the project depends only on whether there is one. Called with mu.
+func (a *App) settle() {
+	if a.waiting || a.leaves > 0 {
+		return
+	}
+	page := a.next
+	a.next = ""
 	if page == "" {
 		page = a.page.Get()
-		if page == pageStart {
-			page = a.home() // A project may have been opened since.
-		}
+	}
+	if page == pageStart || page == pageWorkspace {
+		page = a.home()
 	}
 	a.loading.Set("")
 	a.show(page)
-	return true
 }
 
 // home returns the page below the others. Called with mu.
@@ -145,91 +166,73 @@ func (a *App) goHome() {
 	a.show(a.home())
 }
 
+// cancelOpening ends the newest request. If a project is being left already, that goes on
+// and stays visible.
 func (a *App) cancelOpening() {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.opening++
-	n := a.opening
-	a.mu.Unlock()
-	a.finish(n, "")
+	a.waiting, a.next = false, ""
+	a.showClosing()
+	a.settle()
 }
 
-// adopt shows a project that was just opened, after leaving the one before, or closes it
-// if nobody waits for it any more. It takes over w.
-func (a *App) adopt(n int, w *workspace.Workspace) {
+// adopt shows a project that was just opened, after leaving the one before. It closes it
+// and returns false if that fails, or if nobody waits for it any more. It takes over w.
+// created is its folder if it is a new project, or empty.
+func (a *App) adopt(n int, w *workspace.Workspace, created string) bool {
 	a.switching.Lock()
 	defer a.switching.Unlock()
 	root := w.Project().LocationPath
-	drop := func() {
+	drop := func() bool {
 		_ = w.Close() // It has no edits.
 		a.closed(root)
+		return false
 	}
-	if !a.isNewest(n) {
-		drop()
-		return
+	a.mu.Lock()
+	if a.opening != n {
+		a.mu.Unlock()
+		return drop()
 	}
+	a.leaves++
 	a.cancellable.Set(false) // From here on the project before is gone.
-	if err := a.leave(); err != nil {
-		drop()
-		if a.finish(n, pageWorkspace) {
-			a.problem.Set(leaveMessage(err))
-		}
-		return
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.leaves--
+		a.settle()
+	}()
+
+	before := a.current()
+	if err := a.leave(nil); err != nil {
+		a.finish(n, pageWorkspace, func() {
+			a.askLeave(&leaveQuestion{session: before, name: filepath.Base(before.root), err: err, created: created,
+				then: func() { a.OpenProject(root) }})
+		})
+		return drop()
 	}
 
 	s := newSession(w)
+	a.mu.Lock()
+	if a.opening != n { // Leaving can take some time.
+		a.mu.Unlock()
+		return drop()
+	}
+	a.session = s
+	a.mu.Unlock()
 	a.watching.Set("")
 	a.scanning.Set("")
 	a.outside.Set(false)
 	a.askDiscard.Set(false)
-	a.mu.Lock()
-	a.session = s
-	a.mu.Unlock()
+	s.ws.OnChange(func() {
+		a.refresh(s)
+		select {
+		case s.changed <- struct{}{}:
+		default:
+		}
+	})
 	a.begins(s)
 	a.finish(n, pageWorkspace)
-	a.updateSettings(func(s *settings.Settings) { s.AddRecent(root) })
-}
-
-// Leave closes the open project, if any, after its running work is cancelled and has
-// ended. Edits that are not exported stay in the recovery draft. If they cannot be
-// saved there, the project stays open and the user is told; calling Leave again closes
-// it all the same. A project that is just being opened is dropped. Not to be called on
-// the UI thread.
-func (a *App) Leave() error {
-	a.cancelOpening()
-	a.switching.Lock()
-	defer a.switching.Unlock()
-	err := a.leave()
-	if err != nil {
-		a.problem.Set(leaveMessage(err))
-	}
-	return err
-}
-
-// leave is called with switching.
-func (a *App) leave() error {
-	s := a.current()
-	if s == nil {
-		return nil
-	}
-	s.stop()
-	if err := s.ws.Close(); err != nil {
-		a.begins(s) // The edits are still there. The next Close gives no error.
-		return err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.session = nil
-	if a.page.Get() == pageWorkspace {
-		a.show(pageStart)
-	}
-	return nil
-}
-
-func (a *App) back() {
-	a.problem.Set("")
-	go func() {
-		if a.Leave() == nil {
-			a.checkRecent()
-		}
-	}()
+	return true
 }

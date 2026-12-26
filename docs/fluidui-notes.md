@@ -306,12 +306,12 @@ func (x *harness) click(id string) {
 // typeText types into the focused control. "\n" in s makes a line in a Textarea.
 func (x *harness) typeText(s string) { x.t.Helper(); x.ui.TextInput(s); x.settle() }
 
+// key presses a key. Wails v3.2.0 never tells a UI about the release.
 func (x *harness) key(k fluidui.Key, mods fluidui.Modifiers) {
 	x.t.Helper()
 	if err := x.ui.KeyDownWithModifiers(k, mods); err != nil {
 		x.t.Fatal(err)
 	}
-	x.ui.KeyUpWithModifiers(k, mods)
 	x.settle()
 }
 
@@ -383,6 +383,19 @@ frames, so what a short goroutine sets is in it.
 - `NewTagInput`: Tab stops at its frame, `<id>::field`, where typed text is lost. Turn
   that stop off with `WithTabStop` on `Children[0]`. Its own messages and the names of
   its remove buttons are English only: `AllowDuplicates` avoids the first.
+- **`List.OnRow` runs for the arrow keys too** (and Home, End, Page Up/Down and typed
+  search), because moving the focus chooses the row. It does not run again for a row that
+  is chosen already, so Enter does nothing after the arrows, nor does a second click.
+  Fine for showing details beside the list, wrong for opening something. `openRows` in
+  `internal/ui/widgets.go` solves it: `Select` for the arrows, then `OnPointer` of the
+  list's own widget (press on a row) and a wrapper around the `OnKey` of each row's
+  widget (`ui.Lookup("<list>:row:<slot>")`) open the selected row.
+- **`OnKeyUp` never runs in a window**: no host in v3.2.0 passes key releases on (live,
+  read). `ui.KeyUpWithModifiers` works in a test, which hides this.
+- A list in a `ScrollArea` gets the height of its rows, at most that of the window.
+- Notices above a page can push it out of a small window. `App.Content` gives the page a
+  minimum height inside a `ScrollArea` whose content has `MinHeight(Percent(100))`: the
+  page fills the window as long as there is room, and otherwise everything scrolls.
 
 ## Not verified
 

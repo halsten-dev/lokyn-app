@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -138,7 +139,7 @@ func TestRenameAtTheSamePlace(t *testing.T) {
 	t.Run("file unreadable without a good version", func(t *testing.T) {
 		w := openFiles(t, files{"a.go": both, "tr/en.json": stored})
 		good := w.scan
-		w.scan = func() (engine.ScanResult, error) {
+		w.scan = func(context.Context) (engine.ScanResult, error) {
 			return engine.ScanResult{Broken: []engine.BrokenFile{{File: "a.go", Err: os.ErrPermission}}}, nil
 		}
 		rescan(t, w)

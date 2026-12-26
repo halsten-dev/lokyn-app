@@ -1,0 +1,147 @@
+package ui
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/halsten-dev/lokyn"
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+)
+
+// leaveQuestion is asked when a project could not be left without losing edits.
+type leaveQuestion struct {
+	session *session
+	name    string // Of the project.
+	err     error  // Why the edits cannot be saved for later.
+	created string // The folder of a project that was created just before, or empty.
+	then    func() // What the user wanted to leave for, or nil.
+}
+
+// LeaveThen closes the open project, if any, and then calls then on another goroutine.
+// Edits that are not exported stay in the recovery draft. If they cannot be saved there,
+// the project stays open and the user is asked; only the button in that question gives
+// them up. While a project is being left already, the call is ignored. It returns at
+// once.
+func (a *App) LeaveThen(then func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.leaves > 0 {
+		return // Such as a double click. It must not count as an answer.
+	}
+	a.beginLeave()
+	go func() { _ = a.leaveNow(nil, then) }()
+}
+
+// Leave is LeaveThen for the end of the app: it waits until the project is closed, also
+// if it is being left already. Not to be called on the UI thread.
+func (a *App) Leave() error {
+	a.mu.Lock()
+	a.beginLeave()
+	a.mu.Unlock()
+	return a.leaveNow(nil, nil)
+}
+
+// leaveAnyway is the answer to the question, and the only way to lose edits.
+func (a *App) leaveAnyway() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	q := a.question
+	if q == nil || a.leaves > 0 {
+		return
+	}
+	a.beginLeave()
+	go func() { _ = a.leaveNow(q.session, q.then) }()
+}
+
+// beginLeave drops a project that is just being opened, and shows that the open one is
+// being closed. Called with mu. leaveNow has to follow.
+func (a *App) beginLeave() {
+	a.leaves++
+	a.opening++
+	a.waiting, a.next = false, ""
+	a.problem.Set("")
+	a.askLeave(nil)
+	a.showClosing()
+}
+
+// showClosing is called with mu.
+func (a *App) showClosing() {
+	a.cancellable.Set(false)
+	if a.session != nil {
+		a.loading.Set(fmt.Sprintf(lokyn.L("Closing %s…"), filepath.Base(a.session.root)))
+	}
+}
+
+func (a *App) leaveNow(force *session, then func()) error {
+	a.switching.Lock()
+	s := a.current()
+	err := a.leave(force)
+	a.switching.Unlock()
+
+	a.mu.Lock()
+	if err != nil {
+		a.askLeave(&leaveQuestion{session: s, name: filepath.Base(s.root), err: err, then: then})
+	}
+	a.leaves--
+	a.settle()
+	a.mu.Unlock()
+	if err == nil && then != nil {
+		then()
+	}
+	return err
+}
+
+// leave closes the open project after its running work is cancelled and has ended. If
+// its edits cannot be saved for later it goes on, unless it is force. Called with
+// switching, while leaves is not 0.
+func (a *App) leave(force *session) error {
+	s := a.current()
+	if s == nil {
+		return nil
+	}
+	s.stop()
+	if err := s.ws.Close(); err != nil {
+		if s != force {
+			a.begins(s)
+			return err
+		}
+		s.ws.Abandon()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.session = nil
+	a.askLeave(nil) // It was about this project.
+	return nil
+}
+
+// askLeave asks a question in place of the one before, or none if q is nil. Called with
+// mu.
+func (a *App) askLeave(q *leaveQuestion) {
+	a.question = q
+	if q == nil {
+		a.leaveProblem.Set("")
+	} else {
+		a.leaveProblem.Set(leaveMessage(q))
+	}
+}
+
+func (a *App) stay() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.askLeave(nil)
+}
+
+func (a *App) back() { a.LeaveThen(a.checkRecent) }
+
+// leaveNotice shows the question. The buttons are below the text, which is long.
+func (a *App) leaveNotice() fluidui.Element {
+	return fluidui.FlexColumn(
+		fluidui.Text("").ID("leave-text").BindText(a.leaveProblem).Tone(fluidui.ToneDestructive).FontSize(14),
+		fluidui.FlexRow(
+			fluidui.Button(lokyn.L("Stay")).ID("leave-stay").Variant(fluidui.Outline).Small().OnClick(a.stay),
+			fluidui.Button(lokyn.L("Leave anyway")).ID("leave-anyway").Variant(fluidui.Destructive).Small().OnClick(a.leaveAnyway),
+		).Gap(8),
+	).ID("leave").Gap(10).Padding(10, 12, 10, 12).NoShrink().
+		Background(fluidui.Solid(fluidui.ColorMuted)).Radius(8).Margin(16, 24, 0, 24).
+		BindVisible(filled(a.leaveProblem))
+}

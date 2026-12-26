@@ -35,7 +35,7 @@ type Workspace struct {
 	// scanning is held during a scan and taken before mu, so that scans neither
 	// overlap nor apply out of order. It guards scan and source.
 	scanning sync.Mutex
-	scan     func() (engine.ScanResult, error)
+	scan     func(context.Context) (engine.ScanResult, error)
 	source   func(file string) ([]byte, bool) // The code that the last scan used.
 
 	// filing is held while the project's files are read again or written, and taken
@@ -118,7 +118,7 @@ func load(files engine.ProjectFiles, o Options) (*Workspace, error) {
 	w := &Workspace{
 		options: o,
 		root:    files.Project.LocationPath,
-		scan:    scanner.Scan,
+		scan:    scanner.ScanContext,
 		source:  scanner.Source,
 		seen:    make(map[engine.Var]engine.DiscoveredVar),
 
@@ -126,7 +126,7 @@ func load(files engine.ProjectFiles, o Options) (*Workspace, error) {
 		writeFiles: engine.Export,
 	}
 	w.adopt(files)
-	if err := w.rescan(); err != nil {
+	if err := w.rescan(context.Background()); err != nil {
 		return nil, err
 	}
 	w.findDraft()
@@ -149,20 +149,51 @@ func (w *Workspace) adopt(files engine.ProjectFiles) {
 
 // Close stops the notifications and the background work. Edits that are not exported
 // are first written to the recovery draft, unless DiscardDraft was called since the
-// last one; the error tells if they could not be, also because the draft file belongs to
-// a newer version of the app. A translation job must have ended before.
+// last one. If they cannot be saved there, also because the draft file belongs to a
+// newer version of the app or there is no DraftDir, the error tells why and nothing is
+// closed: go on, or try again. Only Abandon gives these edits up. A translation job must
+// have ended before.
 func (w *Workspace) Close() error {
-	w.mu.Lock()
-	w.listeners = nil
-	if w.draft.closed {
-		w.mu.Unlock()
-		return nil
+	for {
+		if changed, err := w.syncDraft(false); err != nil {
+			if changed {
+				w.notify()
+			}
+			return err
+		}
+		if w.closeIfSafe() {
+			return nil
+		}
 	}
+}
+
+// closeIfSafe closes unless there was another edit since the draft was written.
+func (w *Workspace) closeIfSafe() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.draft.closed && !w.draftIsCurrent() {
+		return false
+	}
+	w.close()
+	return true
+}
+
+// Abandon closes without saving the edits that the recovery draft does not have yet.
+// They are lost, so call it only if the user says so after Close failed. A draft that was
+// written before stays.
+func (w *Workspace) Abandon() {
+	w.draft.working.Lock() // Not while a draft is being written.
+	defer w.draft.working.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.close()
+}
+
+// close is called with mu.
+func (w *Workspace) close() {
+	w.listeners = nil
 	w.draft.closed = true
 	w.draft.stopTimer()
-	w.mu.Unlock()
-	_, err := w.syncDraft(false)
-	return err
 }
 
 // OnChange calls f once after each operation that changed something, and after every
@@ -228,16 +259,25 @@ func (w *Workspace) projectWith(links *links) engine.Project {
 
 // Rescan reads the code again. Other calls do not wait for it, and edits made
 // meanwhile are kept. If it fails, what the last scan found stays.
-func (w *Workspace) Rescan() error {
-	err := w.rescan()
-	w.notify() // Without any lock, so that a listener can rescan.
+func (w *Workspace) Rescan() error { return w.RescanContext(context.Background()) }
+
+// RescanContext is a Rescan that ends early when ctx does. Then it returns the error of
+// ctx, and nothing has happened.
+func (w *Workspace) RescanContext(ctx context.Context) error {
+	err := w.rescan(ctx)
+	if err == nil || ctx.Err() == nil {
+		w.notify() // Without any lock, so that a listener can rescan.
+	}
 	return err
 }
 
-func (w *Workspace) rescan() error {
+func (w *Workspace) rescan(ctx context.Context) error {
 	w.scanning.Lock()
 	defer w.scanning.Unlock()
-	result, err := w.scan()
+	result, err := w.scan(ctx)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	sources := make(map[string][]byte)
 	if err == nil {
 		for _, v := range result.Vars {
