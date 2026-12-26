@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/halsten-dev/lokyn"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 
+	"github.com/halsten-dev/lokyn-app/engine"
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
@@ -28,13 +30,13 @@ type draftBase struct {
 	project          string
 	pending, blocked bool
 	saved            int64
-	changed          bool
+	files, languages string
 	problem          string
 }
 
 func (a *App) draftBase() draftBase {
 	v := a.view.Get()
-	return draftBase{v.Name, v.Pending, v.DraftBlocked, v.SavedAt.UnixNano(), v.FilesChanged, v.DraftProblem}
+	return draftBase{v.Name, v.Pending, v.DraftBlocked, v.Draft.SavedAt.UnixNano(), v.Draft.Files, languageList(v.Draft.Languages), v.DraftProblem}
 }
 
 // recoveryQuestion asks what to do with the draft of an earlier session. The page shows it
@@ -42,13 +44,20 @@ func (a *App) draftBase() draftBase {
 func (a *App) recoveryQuestion() fluidui.Element {
 	saved := fluidui.Computed(a.view, func(v projectView) string {
 		return fmt.Sprintf(lokyn.L("The app was closed with edits that were not exported. They were last saved on %s."),
-			v.SavedAt.Local().Format("2006-01-02 15:04"))
+			v.Draft.SavedAt.Local().Format("2006-01-02 15:04"))
 	})
 	changed := fluidui.Computed(a.view, func(v projectView) string {
-		if !v.FilesChanged {
+		if !v.Draft.FilesChanged {
 			return ""
 		}
 		return lokyn.L("The project's files have changed since. Your edits would be applied over the current files.")
+	})
+	languages := fluidui.Computed(a.view, func(v projectView) string {
+		if len(v.Draft.Languages) == 0 {
+			return ""
+		}
+		return fmt.Sprintf(lokyn.L("The edits need languages that the project does not have now: %s. Add them in the project settings, and then restore. Or close the project, go back to the version of the project that has them, and open it again. Until then the edits stay as they are."),
+			languageList(v.Draft.Languages))
 	})
 	idle := fluidui.Computed(a.deciding, func(busy bool) bool { return !busy })
 	r := &a.recovery
@@ -56,10 +65,13 @@ func (a *App) recoveryQuestion() fluidui.Element {
 		fluidui.Text(lokyn.L("Restore your earlier edits?")).Weight(600).FontSize(16),
 		fluidui.Text("").ID("draft-saved").BindText(saved),
 		fluidui.Text("").ID("draft-changed").BindText(changed).BindVisible(filled(changed)),
+		fluidui.Text("").ID("draft-languages").BindText(languages).Tone(fluidui.ToneWarning).Fluid().BindVisible(filled(languages)),
 		fluidui.Text(lokyn.L("Restoring writes nothing into the project until you export.")).Muted(),
 		fluidui.FlexRow(
 			fluidui.Button(lokyn.L("Restore edits")).ID(restoreButton).BindEnabled(idle).OnClick(a.restoreDraft),
 			fluidui.Button(lokyn.L("Discard…")).ID("discard").Variant(fluidui.Outline).BindEnabled(idle).OnClick(a.askToDiscard),
+			fluidui.Button(lokyn.L("Project settings")).ID("recovery-settings").Variant(fluidui.Outline).BindEnabled(idle).
+				BindVisible(filled(languages)).OnClick(a.openProjectSettings),
 		).Gap(8),
 		smallText("recovery-note", r.note),
 	).Gap(12).Fluid().BindVisible(fluidui.Computed(a.view, func(v projectView) bool { return v.Pending })).
@@ -91,7 +103,38 @@ func (a *App) restoreDraft() {
 		a.tellTooEarly(r.note)
 		return
 	}
-	a.decide((*workspace.Workspace).RestoreDraft)
+	s, seen := a.current(), a.view.Get().Draft
+	a.decide(func(w *workspace.Workspace) error {
+		// The window may not know yet that a file has changed.
+		told := a.outside.Get()
+		changed, err := w.CheckDisk()
+		if err != nil {
+			return err
+		}
+		a.outside.Set(changed && w.Dirty())
+		if !told && a.outside.Get() {
+			err = workspace.ErrDraftOutdated
+		} else {
+			err = w.RestoreSeen(seen)
+		}
+		if errors.Is(err, workspace.ErrDraftOutdated) {
+			a.post(func(*fluidui.UI) { // The page asks again.
+				if a.current() == s {
+					a.tellTooEarly(r.note)
+				}
+			})
+			return nil
+		}
+		return err
+	})
+}
+
+func languageList(langs []engine.Lang) string {
+	names := make([]string, len(langs))
+	for i, lang := range langs {
+		names[i] = string(lang)
+	}
+	return strings.Join(names, ", ")
 }
 
 func (a *App) askToDiscard() {

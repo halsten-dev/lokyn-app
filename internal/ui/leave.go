@@ -125,7 +125,7 @@ func (a *App) leaveAnyway() {
 	if q.stake.edits.Dirty {
 		agreed.edits = &q.stake.edits
 	}
-	if q.stake.stuck || !q.stake.edits.Dirty {
+	if q.stake.stuck || !q.stake.edits.Dirty && q.stake.err != nil { // Only if the question told why.
 		agreed.anyway = q.session
 	}
 	n := a.beginLeave()
@@ -266,20 +266,20 @@ func (a *App) close(s *session, agreed consent) error {
 	at := &stake{lists: a.unconfirmedIn(s), edits: s.ws.Unexported()}
 	undecided := len(at.lists) > 0 && listsText(at.lists) != agreed.lists
 	if undecided || at.edits.Dirty && agreed.edits == nil {
-		if at.edits.Dirty {
-			at.err = s.ws.SaveDraft() // They are protected while the user thinks.
-		}
+		// The edits are protected while the user thinks. Without any, a draft can be left over
+		// that Close could not remove, and the question has to tell.
+		at.err = s.ws.SaveDraft()
 		return at
 	}
 	if at.edits.Dirty {
 		if at.err = s.ws.CloseDiscarding(*agreed.edits, agreed.anyway == s); at.err == nil {
 			return nil
 		}
-		if errors.Is(at.err, workspace.ErrEditsChanged) {
-			at.err = nil // The question tells the new ones.
-		}
-		at.stuck = at.err != nil
+		at.stuck = !errors.Is(at.err, workspace.ErrEditsChanged)
 		at.edits = s.ws.Unexported()
+		if !at.stuck { // The question tells the new ones.
+			at.err = s.ws.SaveDraft()
+		}
 		return at
 	}
 	if at.err = s.ws.Close(); at.err != nil && agreed.anyway != s {

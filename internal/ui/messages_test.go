@@ -26,7 +26,7 @@ func TestMessages(t *testing.T) {
 		workspace.ErrKeyExists, workspace.ErrKeyEmpty, workspace.ErrNotUnused, workspace.ErrUnknownKey,
 		workspace.ErrUnknownExpression, workspace.ErrExpressionChanged, workspace.ErrKeyType, workspace.ErrNotInactive,
 		workspace.ErrRenameOutdated, workspace.ErrTextsLost, workspace.ErrUnexported, workspace.ErrNothingToRedo, workspace.ErrNoTranslator,
-		workspace.ErrTranslating,
+		workspace.ErrTranslating, workspace.ErrDraftOutdated, workspace.ErrNoLanguage, &workspace.DraftLanguagesError{Languages: []engine.Lang{"fr"}},
 		deepl.ErrNoKey, deepl.ErrKeyRefused, deepl.ErrQuota, deepl.ErrBusy, deepl.ErrLanguages, deepl.ErrText, deepl.ErrPlaceholder,
 		&fs.PathError{Op: "open", Path: "/x", Err: os.ErrNotExist}, &fs.PathError{Op: "open", Path: "/x", Err: os.ErrPermission},
 		&notFolderError{"/x"},
@@ -42,10 +42,38 @@ func TestMessages(t *testing.T) {
 	}
 }
 
+// The files are a mix by then, which matters more than why.
+func TestMessageOfAFailedRollback(t *testing.T) {
+	t.Parallel()
+	denied := &fs.PathError{Op: "remove", Path: "/shop/tr/fr.json", Err: os.ErrPermission}
+	text := message(fmt.Errorf("export: %w", &engine.RollbackError{Cause: errors.New("/shop/tr/de.json: disk full"), Files: []engine.NotRestored{
+		{Path: "/shop/tr/fr.json", Err: denied}, {Path: "/shop/tr/en.json", Backup: "/shop/tr/.lokyn-backup-1", Err: denied}}}))
+	for _, part := range []string{"mix of old and new", "Delete /shop/tr/fr.json", "Copy /shop/tr/.lokyn-backup-1 over /shop/tr/en.json", "disk full", "Your edits are kept"} {
+		if !strings.Contains(text, part) {
+			t.Errorf("%q lacks %q", text, part)
+		}
+	}
+}
+
+// What the layers above have added to an error is not dropped.
+func TestMessagesKeepTheOuterMeaning(t *testing.T) {
+	t.Parallel()
+	for _, inner := range []error{
+		&fs.PathError{Op: "open", Path: "/x", Err: os.ErrPermission}, &fs.PathError{Op: "open", Path: "/x", Err: os.ErrNotExist},
+		&engine.LanguageError{Language: "x"}, &notFolderError{"/x"}, workspace.ErrUnexported, deepl.ErrBusy,
+		&workspace.DraftLanguagesError{Languages: []engine.Lang{"fr"}},
+	} {
+		if text := message(fmt.Errorf("the draft is not saved: %w", inner)); !strings.Contains(text, "the draft is not saved") {
+			t.Errorf("%v: %q", inner, text)
+		}
+	}
+}
+
 func TestLeftOutText(t *testing.T) {
 	from := engine.Key("a")
 	for want, l := range map[string]workspace.LeftOut{
-		`"b"`: {Key: "b"}, "x@1": {Var: "x@1"},
+		`en: "Text"`: {Key: "b", Texts: []engine.Translation{{Lang: "en", OneValue: "Text"}}},
+		`"b"`:        {Key: "b"}, "x@1": {Var: "x@1"},
 		`"a" to "b"`: {Key: "b", RenamedFrom: &from},
 		`fr: "Un" / "Autres" / few: "Peu"`: {Key: "b", RenamedFrom: &from, Texts: []engine.Translation{
 			{Lang: "fr", IsPlural: true, OneValue: "Un", OtherValue: "Autres", Extra: map[string]string{"few": "Peu"}}}},

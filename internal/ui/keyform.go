@@ -26,9 +26,10 @@ const (
 	fieldsForm = "fields-form"
 )
 
-// shapeOf tells which fields the translations need.
+// shapeOf tells which fields the translations need. It is never empty, also if there are no
+// languages, since an empty shape means that there is no form.
 func shapeOf(translations []engine.Translation) string {
-	shape := ""
+	shape := "fields:"
 	for _, t := range translations {
 		shape += fmt.Sprintf("%s %v,", t.Lang, t.IsPlural)
 	}

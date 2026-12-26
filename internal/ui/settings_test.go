@@ -454,3 +454,47 @@ func TestSettingsSmallWindow(t *testing.T) {
 		t.Errorf("Export is at %+v", b)
 	}
 }
+
+// A project file can have no languages, for example after it was edited by hand.
+func TestProjectWithoutLanguages(t *testing.T) {
+	t.Parallel()
+	c := testConfig(t)
+	c.Path = newProject(t, "shop")
+	files, err := engine.LoadProject(c.Path)
+	must(t, err)
+	files.Project.ManagedLanguages = nil
+	must(t, engine.ProjectSave(&files.Project))
+	a, x := start(t, c, (&fakeTranslator{}).use)
+	x.waitOn("project-name")
+	x.pick("one")
+	x.click("new-key")
+	x.waitOn("new-key-name")
+	x.key(fluidui.KeyEscape, plain)
+	x.click(translateLarge)
+	x.settle()
+	for _, id := range []string{"translate-cancel", "no-deepl-cancel"} {
+		if x.on(id) {
+			x.click(id)
+		}
+	}
+	x.click(exportButton)
+	x.wait(func() bool { return !a.exporting.busy.Get() })
+	if a.problem.Get() != "" {
+		t.Errorf("exporting says %q", a.problem.Get())
+	}
+
+	x.click("project-settings")
+	x.waitOn("project-save")
+	x.click("project-save")
+	x.waitOn("project-languages-error")
+	a.setLanguages(x, "en")
+	if text := x.find("project-changes").Text; !strings.Contains(text, "en is new") {
+		t.Errorf("the page says %q", text)
+	}
+	a.setLanguages(x, "en", "fr")
+	x.click("project-save")
+	x.waitOn("project-name")
+	if a.text("one", "en") != "One" {
+		t.Error("the texts are not loaded")
+	}
+}

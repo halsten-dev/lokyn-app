@@ -119,7 +119,7 @@ func TestRestoreRefused(t *testing.T) {
 	_, x := start(t, c)
 	x.waitOn("restore")
 	x.click("restore")
-	x.waitText(`"fr"`)
+	x.waitText("The earlier edits need languages that the project does not have now: fr")
 	if !x.on("restore") || x.on(searchField) {
 		t.Error("the question is gone without an answer")
 	}
@@ -234,4 +234,79 @@ func TestDraftProblemWhileWorking(t *testing.T) {
 	repair()
 	a.SaveDraft()
 	x.wait(func() bool { return !x.on("draft-problem") })
+}
+
+// A branch without a language of the draft is no dead end.
+func TestRecoveryNeedsALanguage(t *testing.T) {
+	t.Parallel()
+	for name, folder := range map[string]string{"same folder": "tr", "other folder": "new"} {
+		t.Run(name, func(t *testing.T) {
+			c := testConfig(t)
+			c.Path = newProject(t, "shop")
+			leaveDraft(t, c, c.Path)
+			files, err := engine.LoadProject(c.Path)
+			must(t, err)
+			files.Project.ManagedLanguages = []engine.Lang{"en"}
+			must(t, engine.ProjectSave(&files.Project))
+			draft := func() string {
+				all, err := os.ReadDir(c.StateDir)
+				must(t, err)
+				content, err := os.ReadFile(filepath.Join(c.StateDir, all[0].Name()))
+				must(t, err)
+				return string(content)
+			}
+			before := draft()
+
+			a, x := start(t, c)
+			x.waitOn("recovery-settings")
+			if text := x.find("draft-languages").Text; !strings.Contains(text, "fr") || !strings.Contains(text, "version of the project") {
+				t.Errorf("the page says %q", text)
+			}
+			x.click("restore")
+			x.wait(func() bool { return a.problem.Get() != "" && !a.deciding.Get() })
+			if !strings.Contains(a.problem.Get(), "fr") || strings.Contains(a.problem.Get(), "did not work") || !x.on("restore") {
+				t.Errorf("the message is %q", a.problem.Get())
+			}
+			x.click("recovery-settings")
+			x.waitOn("project-save")
+			x.wait(func() bool { return len(a.projectForm.languages.Get()) == 1 })
+			a.projectForm.export.Set(folder)
+			a.setLanguages(x, "en", "fr")
+			x.click("project-save")
+			x.waitOn("restore")
+			x.wait(func() bool { return !x.on("draft-languages") && !x.on("recovery-settings") })
+			if draft() != before {
+				t.Error("the draft has changed")
+			}
+			x.click("restore")
+			x.waitOn(searchField)
+			if a.text("one", "fr") != "Un" || a.text("one", "en") != "One" || a.current().ws.Project().ExportDir != folder {
+				t.Errorf("restored %q, %q", a.text("one", "fr"), a.text("one", "en"))
+			}
+		})
+	}
+}
+
+// The files can change without the window knowing yet.
+func TestRecoveryOverFilesOfTheLastMoment(t *testing.T) {
+	t.Parallel()
+	c := testConfig(t)
+	c.Path = newProject(t, "shop")
+	leaveDraft(t, c, c.Path)
+	a, x := start(t, c, (&fakeWatch{}).use)
+	x.waitOn("restore")
+	write(t, c.Path, files{"tr/en.json": `{"one": "1"}`})
+	x.click("restore")
+	x.wait(func() bool { return !a.deciding.Get() })
+	x.settle()
+	if _, pending := a.current().ws.Draft(); !pending {
+		t.Fatal("restored over files that were not shown")
+	}
+	x.waitText("files have changed")
+	x.waitText(justChanged)
+	x.click("restore")
+	x.waitOn(searchField)
+	if a.text("one", "en") != "1" || a.text("one", "fr") != "Un" {
+		t.Error("not restored")
+	}
 }

@@ -91,7 +91,7 @@ func changesText(was, next engine.Project, canRedo bool) string {
 			add(fmt.Sprintf(lokyn.L("%s is new. Its texts are loaded from %s if there is such a file."), lang, file(next, lang)))
 		}
 	}
-	if was.ManagedLanguages[0] != next.ManagedLanguages[0] {
+	if len(was.ManagedLanguages) > 0 && was.ManagedLanguages[0] != next.ManagedLanguages[0] { // A project file can have none.
 		add(fmt.Sprintf(lokyn.L("%s becomes the main language, which the others are translated from."), next.ManagedLanguages[0]))
 	}
 	if len(lines) == 0 {

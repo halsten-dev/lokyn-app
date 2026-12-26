@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/halsten-dev/lokyn"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
@@ -36,8 +35,7 @@ type projectView struct {
 	// Pending means that the user has to decide about the draft of an earlier session,
 	// before anything can be edited.
 	Pending      bool
-	SavedAt      time.Time
-	FilesChanged bool
+	Draft        workspace.DraftInfo
 	DraftProblem string
 	DraftBlocked bool // The user can try to read the earlier draft again, or put it aside.
 	LeftOut      string
@@ -56,7 +54,7 @@ func (a *App) refresh(s *session) {
 	v := projectView{Name: filepath.Base(s.root), Counts: w.Counts(), Renames: len(renames),
 		CanUndo: w.CanUndo(), CanRedo: w.CanRedo(), Broken: brokenText(w.Broken()), Lock: w.RemovalLock()}
 	draft, pending := w.Draft()
-	v.Pending, v.SavedAt, v.FilesChanged = pending, draft.SavedAt, draft.FilesChanged
+	v.Pending, v.Draft = pending, draft
 	if err := w.DraftError(); err != nil {
 		v.DraftBlocked = w.DraftBlocked()
 		v.DraftProblem = draftProblemText(err, v.DraftBlocked)

@@ -40,6 +40,10 @@ var known = []struct {
 	{workspace.ErrNoDraft, func() string {
 		return lokyn.L("There are no earlier edits to restore. Go on with the project as it is.")
 	}},
+	{workspace.ErrDraftOutdated, func() string {
+		return lokyn.L("The project's files have changed, so nothing was restored. Look at the question again.")
+	}},
+	{workspace.ErrNoLanguage, func() string { return lokyn.L("The project has no language. Add one in the project settings.") }},
 	{workspace.ErrDraftPending, func() string {
 		return lokyn.L("New edits are not protected yet. First restore or discard the earlier ones.")
 	}},
@@ -120,36 +124,66 @@ func noKey() string { return lokyn.L("There is no DeepL key. Enter one in the se
 // message tells the user what happened and what to do next. Every error that is shown
 // goes through it.
 func message(err error) string {
+	// First, since what it wraps only tells why.
+	var rollback *engine.RollbackError
+	if errors.As(err, &rollback) {
+		return rollbackText(rollback)
+	}
+	// about adds what the layers in between have said about inner, such as the key or the file.
+	about := func(text string, inner error) string {
+		if err.Error() == inner.Error() {
+			return text
+		}
+		return text + "\n" + detail(err)
+	}
 	var language *engine.LanguageError
 	if errors.As(err, &language) {
+		text := lokyn.L(`"%s" is not a language code. Use one such as en or pt-BR.`)
 		if language.Twice {
-			return fmt.Sprintf(lokyn.L(`"%s" is in the list twice. Remove one.`), language.Language)
+			text = lokyn.L(`"%s" is in the list twice. Remove one.`)
 		}
-		return fmt.Sprintf(lokyn.L(`"%s" is not a language code. Use one such as en or pt-BR.`), language.Language)
+		return about(fmt.Sprintf(text, language.Language), language)
 	}
 	var folder *notFolderError
 	if errors.As(err, &folder) {
-		return fmt.Sprintf(lokyn.L("%s is not a folder. Choose the folder of your program."), folder.path)
+		return about(fmt.Sprintf(lokyn.L("%s is not a folder. Choose the folder of your program."), folder.path), folder)
+	}
+	var draft *workspace.DraftLanguagesError
+	if errors.As(err, &draft) {
+		return about(fmt.Sprintf(lokyn.L("The earlier edits need languages that the project does not have now: %s. Add them in the project settings, and then restore. Nothing was changed."),
+			languageList(draft.Languages)), draft)
 	}
 	for _, k := range known {
-		if !errors.Is(err, k.err) {
-			continue
+		if errors.Is(err, k.err) {
+			return about(k.text(), k.err)
 		}
-		if err.Error() == k.err.Error() {
-			return k.text()
-		}
-		return k.text() + "\n" + detail(err) // It names the key or the file.
 	}
 	var path *fs.PathError
 	if errors.As(err, &path) {
 		switch {
 		case errors.Is(path, fs.ErrNotExist):
-			return fmt.Sprintf(lokyn.L("%s does not exist. It may have been moved or deleted, or its drive is not connected."), path.Path)
+			return about(fmt.Sprintf(lokyn.L("%s does not exist. It may have been moved or deleted, or its drive is not connected."), path.Path), path)
 		case errors.Is(path, fs.ErrPermission):
-			return fmt.Sprintf(lokyn.L("You are not allowed to use %s. Change its permissions and try again."), path.Path)
+			return about(fmt.Sprintf(lokyn.L("You are not allowed to use %s. Change its permissions and try again."), path.Path), path)
 		}
 	}
 	return lokyn.L("That did not work. Correct the cause and try again.") + "\n" + detail(err)
+}
+
+func editsKept() string { return lokyn.L("Your edits are kept in the app.") }
+
+// rollbackText names every file that is not as it was, and what to do about it.
+func rollbackText(err *engine.RollbackError) string {
+	lines := []string{lokyn.L("The files could not be written, and some could not be put back. The files in the folder may be a mix of old and new ones. Do this first, and then try again:")}
+	for _, f := range err.Files {
+		if f.Backup == "" {
+			lines = append(lines, "• "+fmt.Sprintf(lokyn.L("Delete %s. It was not there before."), f.Path))
+		} else {
+			lines = append(lines, "• "+fmt.Sprintf(lokyn.L("Copy %s over %s. It holds what was there before."), f.Backup, f.Path))
+		}
+		lines = append(lines, "   "+detail(f.Err))
+	}
+	return strings.Join(append(lines, editsKept(), detail(err.Cause)), "\n")
 }
 
 // detail quotes an error in the words of the layers below, which are English.
@@ -332,8 +366,11 @@ func (a *App) noDraftsText() string {
 // leftOutText describes an edit that could not be restored.
 func leftOutText(l workspace.LeftOut) string {
 	switch {
-	case l.RenamedFrom != nil:
-		text := fmt.Sprintf(lokyn.L(`The new name of a key, from "%s" to "%s"`), *l.RenamedFrom, l.Key)
+	case l.RenamedFrom != nil || len(l.Texts) > 0:
+		text := fmt.Sprintf(lokyn.L(`Texts of the key "%s" that are in no file`), l.Key)
+		if l.RenamedFrom != nil {
+			text = fmt.Sprintf(lokyn.L(`The new name of a key, from "%s" to "%s"`), *l.RenamedFrom, l.Key)
+		}
 		for _, t := range l.Texts {
 			text += fmt.Sprintf("\n   %s: \"%s\"", t.Lang, t.OneValue)
 			if t.IsPlural {

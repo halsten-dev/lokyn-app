@@ -73,6 +73,9 @@ func (a *App) showDetail(ui *fluidui.UI) {
 		return
 	}
 	a.arrange(ui, k.Translations, switched)
+	if len(d.languages) != len(k.Translations) {
+		return // The fields could not be made, which the user has been told.
+	}
 
 	if known := knownAs(k); switched || known != d.known {
 		d.known = known

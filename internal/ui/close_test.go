@@ -3,6 +3,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -194,6 +195,64 @@ func TestCloseWithListsAndEdits(t *testing.T) {
 			t.Error("there is nothing to export")
 		}
 	})
+}
+
+// The draft of edits that are exported can be left over. The question has to tell, also if it
+// is asked for the lists.
+func TestCloseWithListsAndAStuckDraft(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("cannot make a folder read-only")
+	}
+	a, x := expressions(t, choice)
+	ws := a.current().ws
+	must(t, ws.SetText("open", "fr", workspace.FormOne, "Ouvert"))
+	must(t, ws.SaveDraft())
+	must(t, os.Chmod(a.config.StateDir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(a.config.StateDir, 0o700) })
+	must(t, ws.Export(false))
+	x.choose("status")
+	x.add("open")
+	x.waitList("status: Unconfirmed changes")
+	x.click(backButton)
+	x.waitOn("leave-anyway")
+	if text := x.find("leave-text").Text; !strings.Contains(text, "without confirming") || !strings.Contains(text, "recovery draft is not up to date") {
+		t.Errorf("the question is %q", text)
+	}
+	x.click("leave-anyway")
+	x.waitOn(openButton)
+}
+
+// "Leave anyway" is no answer to a problem that came after the question.
+func TestCloseWithADraftStuckAfterTheQuestion(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("cannot make a folder read-only")
+	}
+	a, x := expressions(t, choice)
+	ws := a.current().ws
+	x.choose("status")
+	x.add("open")
+	x.waitList("status: Unconfirmed changes")
+	x.click(backButton)
+	x.waitOn("leave-anyway")
+	if text := x.find("leave-text").Text; strings.Contains(text, "recovery draft") {
+		t.Fatalf("the question is %q", text)
+	}
+	must(t, ws.SetText("open", "fr", workspace.FormOne, "Ouvert"))
+	must(t, ws.SaveDraft())
+	must(t, os.Chmod(a.config.StateDir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(a.config.StateDir, 0o700) })
+	must(t, ws.Export(false))
+	x.click("leave-anyway")
+	x.wait(func() bool {
+		return a.current() == nil || x.on("leave-text") && strings.Contains(x.find("leave-text").Text, "recovery draft is not up to date")
+	})
+	if a.current() == nil {
+		t.Fatal("closed without telling that the draft is still there")
+	}
+	x.click("leave-anyway")
+	x.waitOn(openButton)
 }
 
 // Without edits the draft can still be in the way: it stays, and nothing is lost.

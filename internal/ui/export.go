@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/halsten-dev/lokyn"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
@@ -146,7 +147,11 @@ func outdated(err error) bool {
 }
 
 func (a *App) exportFailed(err error) {
-	a.problem.Set(message(err) + "\n" + lokyn.L("Your edits are kept in the app."))
+	text := message(err)
+	if kept := editsKept(); !strings.Contains(text, kept) {
+		text += "\n" + kept
+	}
+	a.problem.Set(text)
 }
 
 // askExport shows a question, or replaces the one that is there. note tells why.
