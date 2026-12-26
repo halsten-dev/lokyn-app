@@ -59,7 +59,7 @@ func (w *Workspace) Renames() []Rename {
 		if next == nil {
 			var all []Rename
 			for _, pair := range w.renames.pairs {
-				all = append(all, Rename{Old: pair.old, New: pair.new, Uncertain: w.usages().undecided > 0})
+				all = append(all, Rename{Old: pair.old, New: pair.new, Uncertain: w.renameIsUncertain()})
 			}
 			w.mu.Unlock()
 			return all

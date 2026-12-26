@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
 
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
@@ -69,4 +72,63 @@ func TestProblemTooEarly(t *testing.T) {
 	x.waitText("plural")
 	x.click(pluralButton)
 	x.waitText("have this type already")
+}
+
+// Every text that goes is named in full, and the buttons stay in reach.
+func TestProblemManyLostTexts(t *testing.T) {
+	forms := []string{"zero", "two", "few", "many"}
+	var texts []string
+	var all []string
+	for _, form := range append([]string{"Other"}, forms...) {
+		text := form + ": " + strings.Repeat("a rather long text ", 6) + "END-" + form
+		all = append(all, text)
+		texts = append(texts, fmt.Sprintf("%q: %q", form, text))
+	}
+	plural := `{"k": {"One": "kept", ` + strings.Join(texts, ", ") + `}}`
+	a, x := project(t, files{"a.go": calls(`lokyn.L("k")`, `lokyn.P("k", 2)`), "tr/en.json": plural, "tr/fr.json": plural})
+	x.wait(func() bool { return x.count("Problems") != "" })
+	x.filter("Problems")
+	x.pick("k")
+	x.waitOn("problem-key")
+	x.click(singularButton)
+	x.waitOn("singular-confirm")
+	x.ui.Viewport.W, x.ui.Viewport.H = 480, 400
+	x.settle()
+	shown := x.find("singular-lost").Text
+	for _, text := range all {
+		if n := strings.Count(shown, text); n != 2 {
+			t.Errorf("%d of 2 texts like %q are named", n, text[:12])
+		}
+	}
+	inReach := func() {
+		t.Helper()
+		for _, id := range []string{"singular-cancel", "singular-confirm"} {
+			if b := x.find(id).Bounds; b.X < 0 || b.Y < 0 || b.X+b.W > 480 || b.Y+b.H > 390 {
+				t.Errorf("%s is at %+v", id, b)
+			}
+		}
+	}
+	inReach()
+	if x.ui.Focused() != "singular-lost-scroll" { // It scrolls without a mouse too.
+		t.Errorf("the focus is on %q", x.ui.Focused())
+	}
+	x.key(fluidui.KeyEnd, plain)
+	for range 100 {
+		x.ui.StepScroll(0.05) // A window does this.
+	}
+	x.settle()
+	view, list := x.find("singular-lost-scroll").Bounds, x.find("singular-lost").Bounds
+	if view.Y < 0 || view.Y+view.H > 400 || view.H < 60 || list.Y >= view.Y || list.Y+list.H > view.Y+view.H+1 {
+		t.Errorf("the list %+v does not scroll to its end in %+v", list, view)
+	}
+	must(t, a.current().ws.SetText("k", "en", workspace.FormOther, "new"))
+	x.click("singular-confirm")
+	if !x.on("singular-note") || !strings.Contains(x.find("singular-lost").Text, `"new"`) {
+		t.Error("the question is not up to date")
+	}
+	inReach() // Also with the note.
+	x.click("singular-confirm")
+	if got := a.text("k", "en"); got != "kept" {
+		t.Errorf("the text is %q", got)
+	}
 }

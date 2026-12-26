@@ -252,7 +252,7 @@ func TestRandomCrashes(t *testing.T) {
 			case "remove":
 				_ = w.RemoveUnused([]engine.Key{key})
 			case "rename":
-				_ = w.ConfirmRename(typo, corrected)
+				_ = w.ConfirmRename(typo, corrected, true)
 			case "link":
 				_ = linkShown(w, x, engine.Keys{key})
 			case "ignore":

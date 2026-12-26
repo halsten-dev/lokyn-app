@@ -22,6 +22,9 @@ var (
 	ErrKeyType           = errors.New("the key has the other type")
 	ErrNotInactive       = errors.New("the link is not inactive")
 
+	// ErrTextsLost means that a key would lose texts that the user has not agreed to lose.
+	ErrTextsLost = errors.New("the key would lose texts that were not shown")
+
 	ErrRenameOutdated = errors.New("the code or the texts have changed since the rename was suggested")
 
 	// ErrChangedOnDisk names the files that were changed outside the app.
@@ -119,39 +122,54 @@ func (w *Workspace) CreateKey(k engine.Key, isPlural bool) error {
 }
 
 // SetPlural picks the type of a key and converts its translations. A plural gets
-// the text in both forms. A singular keeps one form; see PluralTextLost.
+// the text in both forms. A singular keeps one form; MakeSingular drops texts only if
+// the user has agreed to it.
 func (w *Workspace) SetPlural(k engine.Key, isPlural bool) error {
+	return w.change(func() (bool, error) { return w.setPlural(k, isPlural) })
+}
+
+// MakeSingular makes a key singular if that drops exactly the texts that the user has
+// accepted, as LostTexts returned them. Otherwise nothing changes and the error is
+// ErrTextsLost.
+func (w *Workspace) MakeSingular(k engine.Key, accepted []LostText) error {
 	return w.change(func() (bool, error) {
-		row, err := w.known(k)
-		if err != nil {
-			return false, err
+		if !slices.Equal(w.lostTexts(k), accepted) {
+			return false, fmt.Errorf("key %q: %w; nothing was changed", k, ErrTextsLost)
 		}
-		next := entry{}
-		if e := w.current.keys[k]; e != nil {
-			next = *e
-		}
-		next.kind = kindOf(isPlural)
-		next.texts = maps.Clone(next.texts)
-		// If the code uses it as both, the type it seems to have is only a guess.
-		changed := row.Plural != isPlural || w.typeIsOpen(k)
-		for lang, t := range next.texts {
-			if t.IsPlural == isPlural {
-				continue
-			}
-			changed = true
-			if isPlural {
-				t.OtherValue = t.OneValue
-			} else {
-				t.OneValue, t.OtherValue, t.Extra = singularText(t), "", nil
-			}
-			t.IsPlural = isPlural
-			next.texts[lang] = t
-		}
-		if changed {
-			w.commit(w.current.with(k, &next))
-		}
-		return changed, nil
+		return w.setPlural(k, false)
 	})
+}
+
+func (w *Workspace) setPlural(k engine.Key, isPlural bool) (changed bool, err error) {
+	row, err := w.known(k)
+	if err != nil {
+		return false, err
+	}
+	next := entry{}
+	if e := w.current.keys[k]; e != nil {
+		next = *e
+	}
+	next.kind = kindOf(isPlural)
+	next.texts = maps.Clone(next.texts)
+	// If the code uses it as both, the type it seems to have is only a guess.
+	changed = row.Plural != isPlural || w.typeIsOpen(k)
+	for lang, t := range next.texts {
+		if t.IsPlural == isPlural {
+			continue
+		}
+		changed = true
+		if isPlural {
+			t.OtherValue = t.OneValue
+		} else {
+			t.OneValue, t.OtherValue, t.Extra = singularText(t), "", nil
+		}
+		t.IsPlural = isPlural
+		next.texts[lang] = t
+	}
+	if changed {
+		w.commit(w.current.with(k, &next))
+	}
+	return changed, nil
 }
 
 // singularText is what stays of a plural that becomes singular.
@@ -162,29 +180,50 @@ func singularText(t engine.Translation) string {
 	return t.OtherValue
 }
 
-// PluralTextLost reports whether making the key singular would drop text.
-func (w *Workspace) PluralTextLost(k engine.Key) bool {
+// LostText is a text that a key loses if it becomes singular.
+type LostText struct {
+	Lang engine.Lang
+	Form string // As in the translation file.
+	Text string
+}
+
+// LostTexts returns every text that making the key singular would drop, with the languages
+// in the order of the project.
+func (w *Workspace) LostTexts(k engine.Key) []LostText {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.lostTexts(k)
+}
+
+func (w *Workspace) lostTexts(k engine.Key) []LostText {
 	e := w.current.keys[k]
 	if e == nil {
-		return false
+		return nil
 	}
-	for _, t := range e.texts {
+	langs := slices.Clone(w.project.ManagedLanguages)
+	for _, lang := range slices.Sorted(maps.Keys(e.texts)) {
+		if !slices.Contains(langs, lang) {
+			langs = append(langs, lang)
+		}
+	}
+	var lost []LostText
+	for _, lang := range langs {
+		t := e.texts[lang]
 		if !t.IsPlural {
 			continue
 		}
 		kept := singularText(t)
-		if t.OtherValue != "" && t.OtherValue != kept {
-			return true
-		}
-		for _, text := range t.Extra {
+		add := func(form, text string) {
 			if text != "" && text != kept {
-				return true
+				lost = append(lost, LostText{lang, form, text})
 			}
 		}
+		add("Other", t.OtherValue)
+		for _, form := range slices.Sorted(maps.Keys(t.Extra)) {
+			add(form, t.Extra[form])
+		}
 	}
-	return false
+	return lost
 }
 
 // Lock tells why unused keys cannot be removed.

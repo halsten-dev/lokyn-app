@@ -128,6 +128,9 @@ func TestUnusedLockedByBrokenFiles(t *testing.T) {
 	}
 	x.press1("locked-files")
 	x.waitOn("broken-close")
+	if b := x.find("broken-files").Bounds; b.W < 100 || b.H < 100 {
+		t.Errorf("the files take %+v", b)
+	}
 	for i := range 7 { // The notice on the page has only some.
 		if !strings.Contains(x.find("broken-files").Text, fmt.Sprintf("broken%d.go", i)) {
 			t.Errorf("file %d is not named", i)
@@ -213,6 +216,60 @@ func TestUnusedUndoOnlyTheRemoval(t *testing.T) {
 	}
 	x.wait(func() bool { return !x.on("removed") })
 	a.requireKeys(t, "old b", "old c", "used")
+}
+
+// The view of unused keys comes back before the list is up to date.
+func TestUnusedStaleTicks(t *testing.T) {
+	back := func(a *App, x *harness) {
+		a.refreshing.Lock()
+		defer a.refreshing.Unlock()
+		a.filter.Set(filterUnused)
+		x.pass(700 * ms)
+		if got := x.find(removeButton); !got.Disabled || strings.Contains(got.Text, "2") {
+			t.Errorf("the button offers %q", got.Text)
+		}
+		x.press1(removeButton)
+		a.removeTicked() // Whatever calls it.
+	}
+	t.Run("same project", func(t *testing.T) {
+		a, x := unused(t, threeUnused)
+		x.tick("old a", "old b")
+		x.filter("All keys")
+		x.click(searchField)
+		x.typeText("old a")
+		x.waitNames("old a")
+		back(a, x)
+		a.requireKeys(t, "old a", "old b", "old c", "used")
+		x.wait(func() bool { return x.on("remove-hidden") }) // The ticks are kept.
+		if got := a.unused.ticked.Get().keys; !slices.Equal(got, []engine.Key{"old a"}) {
+			t.Errorf("ticked %q", got)
+		}
+	})
+	t.Run("another project", func(t *testing.T) {
+		a, x := unused(t, threeUnused)
+		x.tick("old a", "old b")
+		second := newProject(t, "second")
+		write(t, second, threeUnused)
+		a.OpenProject(second)
+		x.waitProject("second")
+		back(a, x)
+		a.requireKeys(t, "old a", "old b", "old c", "used")
+	})
+}
+
+func TestUnusedUndoRefused(t *testing.T) {
+	a, x := unused(t, threeUnused)
+	x.tick("old a")
+	x.click(removeButton)
+	x.waitOn("removed")
+	a.refreshing.Lock() // The message is still there.
+	must(t, a.current().ws.SetText("old b", "fr", workspace.FormOne, "new"))
+	x.press1(undoRemoval)
+	a.refreshing.Unlock()
+	x.settle()
+	if a.text("old b", "fr") != "new" || !strings.Contains(x.find("remove-note").Text, "not brought back") {
+		t.Errorf("nothing tells that the keys stay removed: %q", x.find("remove-note").Text)
+	}
 }
 
 func TestUnusedSpeed(t *testing.T) {

@@ -87,7 +87,7 @@ func TestFieldUndoStaysWithItsKey(t *testing.T) {
 		x.click(field)
 		x.typeText("x")
 		x.key("z", ctrl)
-		must(t, a.current().ws.ConfirmRename("Save all the filse", "Save all the files"))
+		must(t, a.current().ws.ConfirmRename("Save all the filse", "Save all the files", true))
 		x.waitNames("Save all the files")
 		x.pick("Save all the files")
 		stays(t, a, x, "Save all the files", "Alt")

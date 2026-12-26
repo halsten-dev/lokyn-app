@@ -3,6 +3,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/halsten-dev/lokyn-app/engine"
@@ -181,8 +182,8 @@ func TestSetPlural(t *testing.T) {
 	requireTexts(t, w, "toPlural", "en=T2 fr=")
 
 	for key, want := range map[engine.Key]bool{"toPlural": false, "toSingular": true, "few": true, "same": false, "mixed": true, "unknown": false} {
-		if got := w.PluralTextLost(key); got != want {
-			t.Errorf("PluralTextLost(%q) = %v", key, got)
+		if got := w.LostTexts(key); (len(got) > 0) != want {
+			t.Errorf("LostTexts(%q) = %q", key, got)
 		}
 	}
 
@@ -371,4 +372,36 @@ func TestUndoRemoval(t *testing.T) {
 		t.Error("the removal was not undone")
 	}
 	requireKeys(t, w, FilterAll, "b c")
+}
+
+// Texts are only dropped if the user has seen exactly these.
+func TestMakeSingular(t *testing.T) {
+	w := openFiles(t, files{
+		"a.go":       source(`lokyn.L("k")`, `lokyn.P("k", 2)`, `lokyn.L("same")`),
+		"tr/en.json": `{"k": {"One": "1", "Other": "2", "few": "3", "two": "1"}, "same": {"One": "S", "Other": "S"}}`,
+		"tr/fr.json": `{"k": {"Other": "deux", "many": "beaucoup"}}`,
+	})
+	want := []LostText{{"en", "Other", "2"}, {"en", "few", "3"}, {"fr", "many", "beaucoup"}}
+	shown := w.LostTexts("k")
+	if !slices.Equal(shown, want) {
+		t.Errorf("lost: %q, want %q", shown, want)
+	}
+	if got := append(w.LostTexts("same"), w.LostTexts("unknown")...); len(got) != 0 {
+		t.Errorf("lost: %q", got)
+	}
+	const before = "en=1/2+few:3+two:1 fr=/deux+many:beaucoup"
+	requireError(t, w.MakeSingular("k", nil), ErrTextsLost)
+	requireTexts(t, w, "k", before)
+	must(t, w.SetText("k", "en", FormOther, "new")) // While the user reads.
+	requireError(t, w.MakeSingular("k", want), ErrTextsLost)
+	requireTexts(t, w, "k", "en=1/new+few:3+two:1 fr=/deux+many:beaucoup")
+	must(t, w.MakeSingular("k", w.LostTexts("k")))
+	requireTexts(t, w, "k", "en=1 fr=deux")
+	must(t, w.MakeSingular("same", nil))
+	requireTexts(t, w, "same", "en=S fr=")
+	requireError(t, w.MakeSingular("unknown", nil), ErrUnknownKey)
+	w.Undo()
+	w.Undo()
+	w.Undo()
+	requireTexts(t, w, "k", before)
 }

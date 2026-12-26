@@ -21,9 +21,10 @@ const (
 // ticked is what the ticks in the list of unused keys come to. It is never changed, only
 // replaced, so that the same pointer means the same keys.
 type ticked struct {
-	keys   []engine.Key // Those in the list. Only they are removed.
-	hidden int          // How many ticked keys the search hides.
-	all    int          // How many keys in the list can be ticked.
+	session int64        // The ID of the project, or 0 if the list is not one of unused keys.
+	keys    []engine.Key // Those in the list. Only they are removed.
+	hidden  int          // How many ticked keys the search hides.
+	all     int          // How many keys in the list can be ticked.
 }
 
 // unusedKeys is what the view of unused keys has beyond the list.
@@ -43,6 +44,9 @@ type unusedKeys struct {
 	broken    *fluidui.Property[string]
 }
 
+// noTicks is for a list in which nothing can be ticked.
+var noTicks = &ticked{}
+
 // removalBase is everything that removing keys is based on.
 type removalBase struct {
 	session *session
@@ -51,7 +55,7 @@ type removalBase struct {
 }
 
 func newUnusedKeys() unusedKeys {
-	return unusedKeys{ticked: fluidui.NewProperty(&ticked{}), allOn: fluidui.NewProperty(false), note: fluidui.NewProperty(""),
+	return unusedKeys{ticked: fluidui.NewProperty(noTicks), allOn: fluidui.NewProperty(false), note: fluidui.NewProperty(""),
 		removed: fluidui.NewProperty([]engine.Key(nil)), askBroken: fluidui.NewProperty(false), broken: fluidui.NewProperty("")}
 }
 
@@ -62,7 +66,8 @@ func (a *App) addTicks(next *shownKeys, another bool) {
 	if another {
 		u.ticks = nil
 	}
-	if next.filter != filterUnused {
+	if next.filter != filterUnused { // The ticks are kept, but nothing shows them.
+		u.noList()
 		return
 	}
 	if len(u.ticks) > 0 {
@@ -77,12 +82,18 @@ func (a *App) addTicks(next *shownKeys, another bool) {
 	for i, r := range next.rows {
 		next.rows[i].CanTick, next.rows[i].Ticked = r.Unused, u.ticks[r.Key]
 	}
-	a.countTicks(next.rows)
+	a.countTicks(next.session, next.rows)
+}
+
+// noList is for when the list is not one of unused keys any more.
+func (u *unusedKeys) noList() {
+	u.ticked.Set(noTicks)
+	u.allOn.Set(false)
 }
 
 // countTicks is called with listing.
-func (a *App) countTicks(rows []keyRow) {
-	u, now := &a.unused, &ticked{}
+func (a *App) countTicks(s *session, rows []keyRow) {
+	u, now := &a.unused, &ticked{session: s.id}
 	for _, r := range rows {
 		if r.CanTick {
 			now.all++
@@ -92,7 +103,7 @@ func (a *App) countTicks(rows []keyRow) {
 		}
 	}
 	now.hidden = len(u.ticks) - len(now.keys)
-	if before := u.ticked.Get(); before.all != now.all || before.hidden != now.hidden || !slices.Equal(before.keys, now.keys) {
+	if before := u.ticked.Get(); before.session != now.session || before.all != now.all || before.hidden != now.hidden || !slices.Equal(before.keys, now.keys) {
 		u.ticked.Set(now)
 	}
 	u.allOn.Set(now.all > 0 && len(now.keys) == now.all)
@@ -122,15 +133,21 @@ func (a *App) tick(change func(keyRow) (on bool)) {
 	u.note.Set("")
 	a.shown.rows = rows
 	a.rows.Set(rows)
-	a.countTicks(rows)
+	a.countTicks(a.shown.session, rows)
 }
 
 func (a *App) tickKey(key engine.Key, on bool) {
 	a.tick(func(r keyRow) bool { return on && r.Key == key || r.Ticked && r.Key != key })
 }
 
+// removalBase has no ticks unless they are those of the list on screen, for this project. The
+// list can be behind the filter and the open project.
 func (a *App) removalBase() removalBase {
-	return removalBase{a.current(), a.unused.ticked.Get(), a.view.Get().Lock}
+	base := removalBase{a.current(), a.unused.ticked.Get(), a.view.Get().Lock}
+	if base.session == nil || base.ticked.session != base.session.id {
+		base.ticked = noTicks
+	}
+	return base
 }
 
 // removeTicked removes the ticked keys in the list. The workspace checks again that all of
@@ -168,9 +185,19 @@ func (a *App) undoRemoved() {
 	if u.from == nil || u.from != a.current() {
 		return
 	}
-	u.from.ws.UndoRemoval(u.removed.Get())
+	undone := u.from.ws.UndoRemoval(u.removed.Get())
 	a.checkRemoved()
-	a.post(func(ui *fluidui.UI) { ui.RestoreFocus(searchField) })
+	text := ""
+	if !undone {
+		text = lokyn.L("The keys were not brought back, because something else was changed after they were removed. Use Undo at the top of the page to go back step by step.")
+	}
+	u.note.Set(text)
+	a.post(func(ui *fluidui.UI) {
+		if text != "" {
+			ui.Announce(text)
+		}
+		ui.RestoreFocus(searchField)
+	})
 }
 
 // checkRemoved takes the message away once undoing would be about something else.
@@ -280,8 +307,7 @@ func (a *App) unusedPanel() fluidui.Element {
 // brokenDialog names all files that cannot be read. The notice on the page has only some.
 func (a *App) brokenDialog() fluidui.Element {
 	return fluidui.Dialog(
-		fluidui.ScrollArea(fluidui.Text("").ID("broken-files").BindText(a.unused.broken).FontSize(13).Fluid()).
-			Fluid().Height(fluidui.Px(150)),
+		scrollingText("broken-files", a.unused.broken),
 		fluidui.FlexRow(
 			fluidui.Button(lokyn.L("Close")).ID("broken-close").Variant(fluidui.Outline).CloseTarget("broken-ask"),
 			fluidui.Button(lokyn.L("Rescan")).ID("broken-rescan").CloseTarget("broken-ask").OnClick(a.rescanNow),

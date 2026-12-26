@@ -67,6 +67,9 @@ var known = []struct {
 	{workspace.ErrNotInactive, func() string {
 		return lokyn.L("The code may still need this link, so it was not deleted. Reset the expression instead.")
 	}},
+	{workspace.ErrTextsLost, func() string {
+		return lokyn.L("The texts of this key have just changed, so its type was not. Look at them and choose again.")
+	}},
 	{workspace.ErrRenameOutdated, func() string {
 		return lokyn.L("The code or the texts have changed, so nothing was renamed. Look at the suggestions again.")
 	}},

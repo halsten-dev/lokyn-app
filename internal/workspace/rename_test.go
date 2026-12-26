@@ -182,7 +182,7 @@ func TestRenameConfirm(t *testing.T) {
 	requireRenames(t, w, old+" > "+renamed)
 	before := w.Project()
 
-	must(t, w.ConfirmRename(old, renamed))
+	must(t, w.ConfirmRename(old, renamed, true))
 	check := func() {
 		t.Helper()
 		requireTexts(t, w, renamed, "en=Several documents/Many+few:Several documents+two:Two fr=Several documnts/Plusieurs+many:Beaucoup")
@@ -226,7 +226,7 @@ func TestRenameKeepsTextOfTheNewKey(t *testing.T) {
 	w, _ := openTypo(t, source(calls(corrected)))
 	must(t, w.SetText(corrected, "fr", FormOne, "Exporté"))
 	requireRenames(t, w)
-	requireError(t, w.ConfirmRename(typo, corrected), ErrRenameOutdated)
+	requireError(t, w.ConfirmRename(typo, corrected, true), ErrRenameOutdated)
 	requireTexts(t, w, corrected, "en= fr=Exporté")
 	requireTexts(t, w, typo, "en=Exported fr=")
 
@@ -234,7 +234,7 @@ func TestRenameKeepsTextOfTheNewKey(t *testing.T) {
 	must(t, w.SetText(corrected, "fr", FormOne, corrected))
 	must(t, w.UseKeyAsText(corrected))
 	requireRenames(t, w, typo+" > "+corrected)
-	must(t, w.ConfirmRename(typo, corrected))
+	must(t, w.ConfirmRename(typo, corrected, true))
 	requireTexts(t, w, corrected, "en=Exported fr="+corrected)
 }
 
@@ -247,7 +247,7 @@ func TestRenameWhileRemovalIsLocked(t *testing.T) {
 	}
 	w, root := openTypo(t, source(calls(corrected), `lokyn.L(x)`))
 	uncertain(w, true)
-	must(t, w.ConfirmRename(typo, corrected))
+	must(t, w.ConfirmRename(typo, corrected, true))
 	requireTexts(t, w, corrected, "en=Exported fr=")
 	w.Undo()
 	must(t, w.Redo())
@@ -265,7 +265,7 @@ func TestRenameAfterAnIncompleteScan(t *testing.T) {
 	write(t, root, files{"broken.go": "package"})
 	rescan(t, w)
 	requireRenames(t, w)
-	requireError(t, w.ConfirmRename(typo, corrected), ErrRenameOutdated)
+	requireError(t, w.ConfirmRename(typo, corrected, true), ErrRenameOutdated)
 	if w.Dirty() {
 		t.Error("a refused rename changed something")
 	}
@@ -283,7 +283,7 @@ func TestRenameDismiss(t *testing.T) {
 	if notified != 1 || w.Dirty() || w.CanUndo() {
 		t.Errorf("notified %d times, dirty %v, can undo %v", notified, w.Dirty(), w.CanUndo())
 	}
-	requireError(t, w.ConfirmRename(typo, corrected), ErrRenameOutdated)
+	requireError(t, w.ConfirmRename(typo, corrected, true), ErrRenameOutdated)
 	// The next best one can be meant instead.
 	requireRenames(t, w, typo+" > Successfuly exported!!")
 	w.DismissRename(typo, "Successfuly exported!!")
@@ -305,7 +305,7 @@ func TestRenameRedoChecksAgain(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, root := openTypo(t, source(calls(corrected)))
-			must(t, w.ConfirmRename(typo, corrected))
+			must(t, w.ConfirmRename(typo, corrected, true))
 			must(t, w.CreateKey("c", false))
 			w.Undo()
 			w.Undo()
@@ -343,7 +343,7 @@ func TestRenameRedoKeepsEntries(t *testing.T) {
 	store(t, root, map[engine.Var]engine.Keys{"x": {typo}})
 	w := open(t, root)
 	must(t, linkShown(w, expression(t, w, "x").Var, engine.Keys{"a"}))
-	must(t, w.ConfirmRename(typo, corrected))
+	must(t, w.ConfirmRename(typo, corrected, true))
 	must(t, w.CreateKey("c", false))
 	for range 3 {
 		w.Undo()
@@ -498,7 +498,7 @@ func TestRenameSpeed(t *testing.T) {
 			slices.Sort(want)
 			requireRenames(t, w, want...)
 			first := w.Renames()[0]
-			timed("ConfirmRename", func() { must(t, w.ConfirmRename(first.Old, first.New)) })
+			timed("ConfirmRename", func() { must(t, w.ConfirmRename(first.Old, first.New, true)) })
 			timed("Renames after it", func() { requireRenames(t, w, want[1:]...) })
 		})
 	}
@@ -628,4 +628,15 @@ func TestRenameOfTooMany(t *testing.T) {
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %v", took)
 	}
+}
+
+// An expression became undecided after the user was shown a rename without a warning.
+func TestRenameNeedsTheWarning(t *testing.T) {
+	w, _ := openTypo(t, source(calls(corrected), `lokyn.L(x)`))
+	requireError(t, w.ConfirmRename(typo, corrected, false), ErrRenameOutdated)
+	if w.Dirty() {
+		t.Error("a refused rename changed something")
+	}
+	must(t, ignoreShown(w, expression(t, w, "x").Var))
+	must(t, w.ConfirmRename(typo, corrected, false))
 }

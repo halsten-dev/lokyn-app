@@ -468,5 +468,16 @@ frames, so what a short goroutine sets is in it.
   would be read while a scan changes it: hold an ID instead. An equal value keeps the old
   one, also the old pointer.
 - The description of a dialog shows line breaks as spaces.
-- A test can draw a picture without a window: `Renderer.Fill`, `UI.Draw`, `Renderer.Image`.
+- A picture that a test draws (`NewRenderer`, `UI.Draw`, `Renderer.Image`) has the theme given
+  to `NewRenderer` and no skin: with `NeutralLight` it is black and grey, in another font and
+  with other sizes. A window has the Borealis theme and skin by default. So it does not show
+  what users see: take pictures of the app with `WAILS_SHOT` or the `screenshot` tool, and
+  check there whether something fits.
+- To picture a state, build a scratch copy with a goroutine in `Attach` that waits for the
+  project and sets it. The 30 frames of a shot are enough. Open dialogs in `ui.Post`.
+- `AlertDialog` holds only buttons. For anything else use `Dialog`.
+- A `Text` directly in a `ScrollArea` gets no size and is not drawn: put it in a `FlexColumn`.
+  `ContentHeight` of such an area stays 0, so measure the text.
+- A `ScrollArea` in a dialog that has more than fits takes the focus and the keys. They scroll
+  smoothly, which a test has to drive with `UI.StepScroll`.
 - Speed tests must not call `t.Parallel`. Tests with a window of their own can.

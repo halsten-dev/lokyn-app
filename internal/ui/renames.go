@@ -153,13 +153,8 @@ func renameText(w *workspace.Workspace, r workspace.Rename) string {
 // runs in the background, and first without holding up the rest of the app.
 func (a *App) confirmRename() {
 	a.decideRename(func(s *session, r renameRow) error {
-		now := s.ws.Renames()
-		if !slices.ContainsFunc(now, func(n workspace.Rename) bool {
-			return n.Old == r.Old && n.New == r.New && (r.Uncertain || !n.Uncertain) // Without a warning, there must be none.
-		}) {
-			return fmt.Errorf("renaming key %q to %q: %w", r.Old, r.New, workspace.ErrRenameOutdated)
-		}
-		return s.ws.ConfirmRename(r.Old, r.New)
+		s.ws.Renames()
+		return s.ws.ConfirmRename(r.Old, r.New, r.Uncertain)
 	}, func(r renameRow) string {
 		return fmt.Sprintf(lokyn.L(`"%s" was renamed to "%s".`), oneLine(string(r.Old)), oneLine(string(r.New)))
 	})
@@ -175,7 +170,8 @@ func (a *App) dismissRename() {
 }
 
 // decideRename runs a decision about the suggestion on screen, and then goes on to the next
-// one. Leaving the project waits for it, so that it is done completely or not at all.
+// one. Leaving the project waits for it. If the project then stays open after all, since its
+// edits cannot be saved, the user is told what became of the decision.
 func (a *App) decideRename(do func(*session, renameRow) error, done func(renameRow) string) {
 	v := &a.renames
 	base := v.base()
@@ -193,21 +189,28 @@ func (a *App) decideRename(do func(*session, renameRow) error, done func(renameR
 	a.problem.Set("")
 	v.busy.Set(true)
 	if !s.run(func(ctx context.Context) {
-		err := ctx.Err()
-		if err == nil {
-			err = do(s, r)
-			a.refresh(s) // The list is up to date when the next one is selected.
+		err := do(s, r)
+		a.refresh(s) // The list is up to date when the next one is selected.
+		show := func(ui *fluidui.UI) {
+			v.busy.Set(false)
+			switch {
+			case a.current() != s:
+			case err != nil:
+				a.fail(err)
+			default:
+				a.nextRename(ui, r, at, done(r))
+			}
 		}
 		a.post(func(ui *fluidui.UI) {
-			v.busy.Set(false)
-			if a.current() != s || ctx.Err() != nil {
+			if ctx.Err() == nil {
+				show(ui)
 				return
 			}
-			if err != nil {
-				a.fail(err)
-				return
-			}
-			a.nextRename(ui, r, at, done(r))
+			go func() {
+				a.switching.Lock() // Held until the project is closed, or stays.
+				a.switching.Unlock()
+				a.post(show)
+			}()
 		})
 	}) {
 		v.busy.Set(false)

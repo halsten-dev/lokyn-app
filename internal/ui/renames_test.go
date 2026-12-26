@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +182,91 @@ func TestRenameWhileLeaving(t *testing.T) {
 	}
 }
 
+// The project stays open since its edits cannot be saved, so the user has to know what became
+// of the rename.
+func TestRenameWhenLeavingFails(t *testing.T) {
+	for name, outdated := range map[string]bool{"renamed": false, "refused": true} {
+		t.Run(name, func(t *testing.T) {
+			a, x := renames(t, renamed)
+			x.pickRename("Open all the filse")
+			must(t, os.RemoveAll(a.config.StateDir))
+			must(t, os.WriteFile(a.config.StateDir, nil, 0o600))
+			must(t, a.current().ws.SetText("Save all the filse", "fr", workspace.FormOne, "new"))
+			x.settle()
+			a.refreshing.Lock()
+			if outdated {
+				a.rewrite(t, files{"a.go": calls(`lokyn.L("Save all the files")`)})
+			}
+			x.press1(renameButton)
+			x.wait(func() bool { return a.renames.busy.Get() })
+			if !outdated {
+				x.wait(func() bool { return a.text("Open all the files", "fr") == "Ouvrir" })
+			}
+			x.click(backButton)
+			x.waitText("Closing")
+			a.refreshing.Unlock()
+			x.waitText("could not be saved for later")
+			x.click("leave-stay")
+			if outdated {
+				x.wait(func() bool { return strings.Contains(a.problem.Get(), "nothing was renamed") })
+			} else {
+				x.waitText(`was renamed to "Open all the files"`)
+			}
+			if a.renames.busy.Get() {
+				t.Error("still busy")
+			}
+		})
+	}
+}
+
+// Neither view acts on another project or a hidden key while the window lags behind.
+func TestDecisionsOnALaggingView(t *testing.T) {
+	content := files{"a.go": calls(`lokyn.L("Save all the files")`, `lokyn.L("k")`, `lokyn.P("k", 2)`),
+		"tr/en.json": `{"Save all the filse": "Save", "k": "K"}`}
+	open := func(t *testing.T, a *App, x *harness) {
+		second := newProject(t, "second")
+		write(t, second, content)
+		a.OpenProject(second)
+		x.waitProject("second")
+		a.refreshing.Lock()
+	}
+	untouched := func(t *testing.T, a *App) {
+		t.Helper()
+		if a.current().ws.CanUndo() || len(a.current().ws.Renames()) != 1 {
+			t.Error("something was decided")
+		}
+	}
+	for _, button := range []string{renameButton, dismissButton} {
+		t.Run(button, func(t *testing.T) {
+			a, x := renames(t, content)
+			x.pickRename("Save all the filse")
+			open(t, a, x)
+			defer a.refreshing.Unlock()
+			a.filter.Set(filterRenames)
+			x.pass(700 * ms)
+			if x.on("rename-old") {
+				t.Error("the suggestion of the first project is shown")
+			}
+			a.confirmRename()
+			a.dismissRename()
+			x.pass(100 * ms)
+			untouched(t, a)
+		})
+	}
+	t.Run("type", func(t *testing.T) {
+		a, x := project(t, content)
+		x.pick("k")
+		x.waitOn("problem-key")
+		open(t, a, x)
+		defer a.refreshing.Unlock()
+		a.selected.Set(selection{"k", true})
+		a.setPlural(true) // Before the first frame.
+		a.setPlural(false)
+		x.frame()
+		untouched(t, a)
+	})
+}
+
 func TestRenameByKeyboardAndSearch(t *testing.T) {
 	a, x := renames(t, renamed)
 	x.key("f", ctrl)
@@ -227,4 +313,3 @@ func TestRenameSpeed(t *testing.T) {
 		x.frame()
 	})
 }
-

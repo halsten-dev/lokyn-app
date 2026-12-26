@@ -169,7 +169,7 @@ func TestDraftOfARename(t *testing.T) {
 		root := newProject(t, files{"a.go": source(calls(corrected), `lokyn.L(x)`), "tr/en.json": en, "tr/fr.json": fr})
 		w := openDraft(t, root, t.TempDir())
 		must(t, linkFree(w))
-		must(t, w.ConfirmRename(typo, corrected))
+		must(t, w.ConfirmRename(typo, corrected, true))
 		must(t, w.SetText(corrected, "en", FormOne, "mine"))
 		return w, root
 	}
@@ -479,7 +479,7 @@ func TestDraftThatOnlyPartlyFits(t *testing.T) {
 	w := openDraft(t, root, t.TempDir())
 	must(t, w.SetText("a", "en", FormOne, "A"))
 	must(t, w.DeleteInactiveLink("dropped"))
-	must(t, w.ConfirmRename(typo, corrected))
+	must(t, w.ConfirmRename(typo, corrected, true))
 	must(t, w.RemoveUnused([]engine.Key{"gone", "changed"}))
 	flush(t, w)
 
@@ -532,7 +532,7 @@ func TestLeftOutRenameAndNewerEdits(t *testing.T) {
 	setup := func(t *testing.T) (*Workspace, string) {
 		root := newProject(t, files{"a.go": source(calls(corrected)), "tr/en.json": `{"` + typo + `": "T"}`, "tr/fr.json": `{"` + typo + `": "Fait"}`})
 		w := openDraft(t, root, t.TempDir())
-		must(t, w.ConfirmRename(typo, corrected))
+		must(t, w.ConfirmRename(typo, corrected, true))
 		must(t, w.SetText(corrected, "en", FormOne, "mine1"))
 		flush(t, w)
 		write(t, root, files{"tr/fr.json": `{"` + typo + `": "Fait", "` + corrected + `": "out"}`})
@@ -573,7 +573,7 @@ func TestLeftOutRenameAndNewerEdits(t *testing.T) {
 	t.Run("old key gone at once", func(t *testing.T) {
 		root := newProject(t, files{"a.go": source(calls(corrected)), "tr/fr.json": `{"` + typo + `": "Fait"}`})
 		w := openDraft(t, root, t.TempDir())
-		must(t, w.ConfirmRename(typo, corrected))
+		must(t, w.ConfirmRename(typo, corrected, true))
 		flush(t, w)
 		write(t, root, files{"tr/fr.json": `{"` + corrected + `": "out"}`})
 		w = crash(t, w)
@@ -591,7 +591,7 @@ func TestLeftOutRenameAndNewerEdits(t *testing.T) {
 		write(t, root, files{"a.go": source(calls(next))})
 		rescan(t, w)
 		must(t, w.RemoveUnused([]engine.Key{typo}))
-		must(t, w.ConfirmRename(corrected, next))
+		must(t, w.ConfirmRename(corrected, next, true))
 		w = crash(t, w)
 		requireError(t, w.RestoreDraft(), ErrDraftIncomplete)
 		requireTexts(t, w, next, "en=mine2 fr=out")
@@ -605,7 +605,7 @@ func TestLeftOutIsACopyWithEveryForm(t *testing.T) {
 	root := newProject(t, files{"a.go": source(`lokyn.P("` + corrected + `", 2)`),
 		"tr/fr.json": `{"` + typo + `": {"one": "Un", "few": "Peu", "other": "Autres"}}`})
 	w := openDraft(t, root, t.TempDir())
-	must(t, w.ConfirmRename(typo, corrected))
+	must(t, w.ConfirmRename(typo, corrected, true))
 	flush(t, w)
 	write(t, root, files{"tr/fr.json": `{"` + typo + `": {"one": "Un", "few": "Peu", "other": "Autres"}, "` +
 		corrected + `": {"one": "out", "few": "out", "other": "out"}}`})

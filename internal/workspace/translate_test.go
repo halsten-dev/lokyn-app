@@ -443,7 +443,7 @@ func TestTranslateRedoAfterARescan(t *testing.T) {
 	must(t, w.SetText("a", "fr", FormOne, "mine"))
 	write(t, root, files{"a.go": source(calls(corrected))})
 	rescan(t, w)
-	must(t, w.ConfirmRename(typo, corrected))
+	must(t, w.ConfirmRename(typo, corrected, true))
 	must(t, w.RemoveUnused([]engine.Key{"a"}))
 	for range 2 {
 		for w.Undo() {

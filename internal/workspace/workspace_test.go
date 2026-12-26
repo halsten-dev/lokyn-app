@@ -487,7 +487,7 @@ func TestConcurrentUse(t *testing.T) {
 				_ = w.CreateKey(engine.Key(fmt.Sprint("k", i, j)), j%2 == 0)
 				_ = w.SetPlural("b", j%2 == 0)
 				w.Renames()
-				_ = w.ConfirmRename(typo, corrected)
+				_ = w.ConfirmRename(typo, corrected, true)
 				w.Undo()
 				_ = w.Redo()
 				w.DismissRename("a", "b")

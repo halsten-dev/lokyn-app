@@ -1,9 +1,8 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/halsten-dev/lokyn"
@@ -26,7 +25,7 @@ type typeChoice struct {
 	// The question before texts are lost. It stays about this key, whichever is shown by then.
 	session  *session
 	key      engine.Key
-	knownAs  string
+	accepted []workspace.LostText // What the question names.
 	lost     *fluidui.Property[string]
 	asked    gate[string]
 	askedNow *fluidui.Property[string] // The note in the question.
@@ -56,87 +55,70 @@ func (a *App) setPlural(plural bool) {
 		return
 	}
 	c.note.Set("")
-	if !plural && s.ws.PluralTextLost(key) {
-		c.session, c.key, c.knownAs = s, key, d.known
-		c.lost.Set(lostTexts(k))
+	if plural {
+		a.typeChosen(ui, s, k, s.ws.SetPlural(key, true))
+		return
+	}
+	err := s.ws.MakeSingular(key, nil)
+	if errors.Is(err, workspace.ErrTextsLost) {
+		c.session, c.key = s, key
+		a.nameLost()
 		c.askedNow.Set("")
 		a.askSingular.Set(true)
 		return
 	}
-	a.applyType(ui, s, key, plural)
+	a.typeChosen(ui, s, k, err)
 }
 
-func (a *App) applyType(ui *fluidui.UI, s *session, key engine.Key, plural bool) {
-	before, _ := s.ws.Key(key)
-	if err := s.ws.SetPlural(key, plural); err != nil {
+// typeChosen follows a choice. before is the key as it was.
+func (a *App) typeChosen(ui *fluidui.UI, s *session, before workspace.KeyDetail, err error) {
+	if err != nil {
 		a.fail(err)
 		return
 	}
-	if now, ok := s.ws.Key(key); ok && now.Problem && knownAs(now) == knownAs(before) {
+	if now, ok := s.ws.Key(before.Key); ok && now.Problem && knownAs(now) == knownAs(before) {
 		text := lokyn.L("The texts have this type already. Only a change of the code can solve the problem.")
 		a.detail.choice.note.Set(text)
 		ui.Announce(text)
 	}
 }
 
-// makeSingular is the answer to the question.
+// makeSingular is the answer to the question. The workspace drops the texts only if they are
+// still the ones that the question names.
 func (a *App) makeSingular() {
 	c, ui := &a.detail.choice, a.ui.Load()
-	allowed := c.asked.allows(a, c.knownAs)
+	allowed := c.asked.allows(a, c.lost.Get())
 	if ui == nil || c.session == nil || !a.askSingular.Get() {
 		return
 	}
-	k, ok := c.session.ws.Key(c.key)
-	if now := knownAs(k); ok && now != c.knownAs { // Other texts would be lost by now.
-		c.knownAs, allowed = now, false
-		c.lost.Set(lostTexts(k))
-	}
-	if ok && !allowed {
+	if !allowed {
 		a.tellTooEarly(c.askedNow)
 		return
 	}
-	a.askSingular.Set(false)
 	s := c.session
+	before, _ := s.ws.Key(c.key)
+	err := s.ws.MakeSingular(c.key, c.accepted)
+	if errors.Is(err, workspace.ErrTextsLost) {
+		if a.nameLost(); len(c.accepted) > 0 {
+			a.tellTooEarly(c.askedNow)
+			return
+		}
+		err = s.ws.MakeSingular(c.key, nil) // Nothing is lost any more, or the key is gone.
+	}
+	a.askSingular.Set(false)
 	c.session = nil
-	a.applyType(ui, s, c.key, false) // It tells if there is no such key any more.
+	a.typeChosen(ui, s, before, err)
 }
 
-// lostTexts lists the texts that a key loses if it becomes singular.
-func lostTexts(k workspace.KeyDetail) string {
-	var lines []string
-	for _, t := range k.Translations {
-		if !t.IsPlural {
-			continue
-		}
-		kept := t.OneValue
-		if kept == "" {
-			kept = t.OtherValue
-		}
-		add := func(form, text string) {
-			if text != "" && text != kept {
-				lines = append(lines, fmt.Sprintf(`%s %s: "%s"`, t.Lang, form, shorten(text)))
-			}
-		}
-		add(lokyn.L("Other"), t.OtherValue)
-		for _, form := range slices.Sorted(maps.Keys(t.Extra)) {
-			add(form, t.Extra[form])
-		}
+// nameLost brings the question up to date with the texts that would go.
+func (a *App) nameLost() {
+	c := &a.detail.choice
+	c.accepted = c.session.ws.LostTexts(c.key)
+	lines := make([]string, len(c.accepted))
+	for i, l := range c.accepted {
+		lines[i] = fmt.Sprintf(`• %s %s: "%s"`, l.Lang, l.Form, l.Text)
 	}
-	// The dialog shows line breaks as spaces.
-	const most = 5
-	if rest := len(lines) - most; rest > 0 {
-		lines = append(lines[:most], fmt.Sprintf(lokyn.P("and %d more", rest), rest))
-	}
-	return strings.Join(lines, "; ")
-}
-
-// shorten cuts a text that only has to be recognized.
-func shorten(text string) string {
-	const most = 60
-	if runes := []rune(oneLine(text)); len(runes) > most {
-		return string(runes[:most]) + "…"
-	}
-	return oneLine(text)
+	c.lost.Set(strings.Join(lines, "\n"))
 }
 
 // problemBox tells what is wrong with the key, with both uses, and has the choice.
@@ -162,20 +144,17 @@ func (a *App) singularDialog() fluidui.Element {
 	c := &a.detail.choice
 	confirm := fluidui.Button(lokyn.L("Make singular")).ID("singular-confirm").Variant(fluidui.Destructive).OnClick(a.makeSingular)
 	confirm.Widget.OnPointer = a.notePress
-	return fluidui.AlertDialog(fluidui.FlexRow(
-		fluidui.Button(lokyn.L("Cancel")).ID("singular-cancel").Variant(fluidui.Outline).CloseTarget("singular-ask"),
-		confirm,
-	).WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
-		if a.askSingular.Get() { // A closed dialog is not hidden.
-			c.asked.draw(a, ui, w, c.knownAs)
-		}
-	})).ID("singular-ask").Title(lokyn.L("Make this key singular?")).
-		BindDescription(fluidui.Computed2(c.lost, c.askedNow, func(lost, note string) string {
-			text := lokyn.L("A singular key has one text in each language. You can undo this. These texts are removed:") + " " + lost
-			if note != "" {
-				text = note + " " + text
+	return fluidui.Dialog( // An alert dialog can hold only buttons.
+		smallText("singular-note", c.askedNow),
+		scrollingText("singular-lost", c.lost),
+		fluidui.FlexRow(
+			fluidui.Button(lokyn.L("Cancel")).ID("singular-cancel").Variant(fluidui.Outline).CloseTarget("singular-ask"),
+			confirm,
+		).WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
+			if a.askSingular.Get() { // A closed dialog is not hidden.
+				c.asked.draw(a, ui, w, c.lost.Get())
 			}
-			return text
-		})).
-		CancelID("singular-cancel").BindOpen(a.askSingular)
+		})).ID("singular-ask").Title(lokyn.L("Make this key singular?")).
+		Description(lokyn.L("A singular key has one text in each language. You can undo this. These texts are removed:")).
+		BindOpen(a.askSingular)
 }

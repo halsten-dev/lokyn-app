@@ -94,3 +94,19 @@ func onRowKey(list fluidui.Element, wanted fluidui.Key, do func(ui *fluidui.UI, 
 		}
 	})
 }
+
+// scrollingText is a text of any length in a dialog, so low that the buttons below it fit into
+// the smallest window. A text has no size directly in a scroll area.
+func scrollingText(id string, text fluidui.Ref[string]) fluidui.Element {
+	const padding = 6
+	return fluidui.ScrollArea(fluidui.FlexColumn(
+		fluidui.Text("").ID(id).BindText(text).FontSize(13).Fluid(),
+	).Fluid().Padding(padding, 14, padding, 8)).ID(id + "-scroll").Fluid().Background(fluidui.Solid(fluidui.ColorMuted)).Radius(6).
+		WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
+			height := max(90, ui.Viewport.H*0.24)
+			if t, ok := ui.Lookup(id); ok && t.Bounds.H > 0 { // As the last frame had it.
+				height = min(height, t.Bounds.H+2*padding)
+			}
+			w.Flex.Height = fluidui.Px(height)
+		})
+}

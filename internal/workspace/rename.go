@@ -14,18 +14,22 @@ type renamePair struct{ old, new engine.Key }
 // ConfirmRename moves the translations of a suggested rename to the new key and
 // replaces the old key in every stored link. In the main language, text that is the
 // old key becomes the new one. If the suggestion no longer holds, nothing changes
-// and the error is ErrRenameOutdated. It is allowed while removal is locked, since
+// and the error is ErrRenameOutdated, also if it is uncertain and the user has not accepted
+// that. It is allowed while removal is locked, since
 // no text is lost.
-func (w *Workspace) ConfirmRename(old, new engine.Key) error {
+func (w *Workspace) ConfirmRename(old, new engine.Key, acceptUncertain bool) error {
 	return w.change(func() (bool, error) {
 		pair := renamePair{old, new}
-		if !slices.Contains(w.renamePairs(), pair) {
+		if !slices.Contains(w.renamePairs(), pair) || !acceptUncertain && w.renameIsUncertain() {
 			return false, pair.outdated()
 		}
 		w.commitRename(w.current.renamed(pair, w.project.ManagedLanguages), pair)
 		return true, nil
 	})
 }
+
+// renameIsUncertain reports whether an expression may still need the old key of a rename.
+func (w *Workspace) renameIsUncertain() bool { return w.usages().undecided > 0 }
 
 func (p renamePair) outdated() error {
 	return fmt.Errorf("renaming key %q to %q: %w; nothing was changed", p.old, p.new, ErrRenameOutdated)
