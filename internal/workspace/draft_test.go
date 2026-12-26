@@ -1,0 +1,407 @@
+package workspace
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/halsten-dev/lokyn-app/engine"
+)
+
+func openDraft(t *testing.T, root, dir string) *Workspace {
+	t.Helper()
+	w, err := Open(root, Options{DraftDir: dir})
+	must(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+	return w
+}
+
+// flush writes the draft now rather than soon.
+func flush(t *testing.T, w *Workspace) {
+	t.Helper()
+	_, err := w.syncDraft(false)
+	must(t, err)
+}
+
+// requireDraft tells whether there is a draft file for w.
+func requireDraft(t *testing.T, w *Workspace, want bool) {
+	t.Helper()
+	if _, err := os.Stat(w.draft.path); (err == nil) != want {
+		t.Errorf("draft: %v, want one: %v", err, want)
+	}
+}
+
+// crash writes the draft of w and opens the project again, without closing w.
+func crash(t *testing.T, w *Workspace) *Workspace {
+	t.Helper()
+	flush(t, w)
+	requireDraft(t, w, true)
+	return openDraft(t, w.root, filepath.Dir(w.draft.path))
+}
+
+func TestDraftIsWrittenSoon(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a"))})
+	dir := filepath.Join(t.TempDir(), "state", "app")
+	synctest.Test(t, func(t *testing.T) {
+		w, err := Open(root, Options{DraftDir: dir})
+		must(t, err)
+		requireDraft(t, w, false)
+		// Typing on does not put it off.
+		for i := range 20 {
+			must(t, w.SetText("a", "en", FormOne, strings.Repeat("x", i+1)))
+			time.Sleep(100 * time.Millisecond)
+		}
+		synctest.Wait()
+		requireDraft(t, w, true)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		content, err := os.ReadFile(w.draft.path)
+		must(t, err)
+		if !strings.Contains(string(content), strings.Repeat("x", 20)) {
+			t.Errorf("draft = %s", content)
+		}
+		if runtime.GOOS != "windows" {
+			for path, want := range map[string]os.FileMode{w.draft.path: 0o600, dir: 0o700, filepath.Dir(dir): 0o700} {
+				info, err := os.Stat(path)
+				must(t, err)
+				if got := info.Mode().Perm(); got != want {
+					t.Errorf("%s has mode %o, want %o", path, got, want)
+				}
+			}
+		}
+
+		w.Undo()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		requireDirty(t, w, false)
+		requireDraft(t, w, false)
+
+		// A write that is due does not bring back a draft.
+		must(t, w.SetText("a", "en", FormOne, "y"))
+		must(t, w.Export(false))
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		requireDraft(t, w, false)
+		must(t, w.SetText("a", "en", FormOne, "z"))
+		must(t, w.DiscardDraft())
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		requireDraft(t, w, false)
+		must(t, w.Close())
+		requireDraft(t, w, false)
+	})
+}
+
+func TestCloseWritesTheDraft(t *testing.T) {
+	root, dir := newProject(t, files{"a.go": source(calls("a"))}), t.TempDir()
+	w := openDraft(t, root, dir)
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	must(t, w.Close())
+	must(t, w.Close())
+	requireDraft(t, w, true)
+	before := time.Now()
+
+	again := openDraft(t, root, dir)
+	info, ok := again.Draft()
+	if !ok || info.FilesChanged || info.SavedAt.After(before) || before.Sub(info.SavedAt) > time.Minute {
+		t.Errorf("draft = %+v, %v", info, ok)
+	}
+	requireDirty(t, again, false)
+	requireTexts(t, again, "a", "en= fr=")
+	must(t, again.RestoreDraft())
+	requireTexts(t, again, "a", "en=A fr=")
+	requireDirty(t, again, true)
+	if _, ok := again.Draft(); ok {
+		t.Error("offered again")
+	}
+	requireDraft(t, again, true)
+	requireError(t, again.RestoreDraft(), ErrNoDraft)
+	again.Undo()
+	requireDirty(t, again, false)
+	flush(t, again)
+	requireDraft(t, again, false)
+}
+
+func TestDraftOverChangedFiles(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a", "b"), `lokyn.P("p", 2)`),
+		"tr/en.json": `{"a": "A", "b": "B", "p": {"One": "1", "Other": "2"}, "gone": "G", "stays": "S"}`, "tr/fr.json": `{"a": "F"}`})
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.SetText("a", "en", FormOne, "mine"))
+	must(t, w.SetText("p", "en", FormOther, "mine"))
+	must(t, w.RemoveUnused([]engine.Key{"gone", "stays"}))
+	must(t, w.CreateKey("made", true))
+	flush(t, w)
+	write(t, root, files{"tr/en.json": `{"a": "out", "b": "out", "p": {"One": "out", "Other": "out"}, "gone": "G", "stays": "out"}`,
+		"tr/fr.json": `{"a": "out"}`})
+	again := crash(t, w)
+	if info, _ := again.Draft(); !info.FilesChanged {
+		t.Error("the change of the files is not told")
+	}
+	must(t, again.RestoreDraft())
+	requireTexts(t, again, "a", "en=mine fr=out")
+	requireTexts(t, again, "b", "en=out fr=")
+	requireTexts(t, again, "p", "en=out/mine fr=/")
+	requireKeys(t, again, FilterAll, "a b made p stays")
+	requireTexts(t, again, "stays", "en=out fr=")
+	if d := detail(t, again, "made"); !d.Plural || d.Unused {
+		t.Errorf("made = %+v", d)
+	}
+	must(t, again.Export(false))
+	requireDraft(t, again, false)
+	for again.Undo() {
+	}
+	requireTexts(t, again, "a", "en=out fr=out")
+}
+
+func TestDraftOfARename(t *testing.T) {
+	const en, fr = `{"` + typo + `": "` + typo + `"}`, `{"` + typo + `": "Fait"}`
+	setup := func(t *testing.T) (*Workspace, string) {
+		root := newProject(t, files{"a.go": source(calls(corrected), `lokyn.L(x)`), "tr/en.json": en, "tr/fr.json": fr})
+		w := openDraft(t, root, t.TempDir())
+		must(t, linkFree(w))
+		must(t, w.ConfirmRename(typo, corrected))
+		must(t, w.SetText(corrected, "en", FormOne, "mine"))
+		return w, root
+	}
+	t.Run("same files", func(t *testing.T) {
+		w, _ := setup(t)
+		again := crash(t, w)
+		must(t, again.RestoreDraft())
+		requireTexts(t, again, corrected, "en=mine fr=Fait")
+		requireKeys(t, again, FilterUnused, "")
+	})
+	t.Run("old text changed", func(t *testing.T) {
+		w, root := setup(t)
+		write(t, root, files{"tr/fr.json": `{"` + typo + `": "out"}`})
+		again := crash(t, w)
+		must(t, again.RestoreDraft())
+		requireTexts(t, again, corrected, "en=mine fr=out")
+	})
+	t.Run("old key gone", func(t *testing.T) {
+		w, root := setup(t)
+		write(t, root, files{"tr/en.json": "{}", "tr/fr.json": "{}"})
+		again := crash(t, w)
+		must(t, again.RestoreDraft())
+		requireTexts(t, again, corrected, "en=mine fr=Fait")
+	})
+	t.Run("old key used again", func(t *testing.T) {
+		w, root := setup(t)
+		write(t, root, files{"a.go": source(calls(typo))})
+		again := crash(t, w)
+		must(t, again.RestoreDraft())
+		requireTexts(t, again, corrected, "en=mine fr=Fait")
+		requireTexts(t, again, typo, "en="+typo+" fr=Fait")
+	})
+	t.Run("new key has text", func(t *testing.T) {
+		w, root := setup(t)
+		write(t, root, files{"tr/fr.json": `{"` + typo + `": "Fait", "` + corrected + `": "out"}`})
+		again := crash(t, w)
+		must(t, again.RestoreDraft())
+		requireTexts(t, again, corrected, "en=mine fr=out")
+		requireTexts(t, again, typo, "en="+typo+" fr=Fait")
+	})
+}
+
+func TestDraftOfLinks(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a", "b"), `lokyn.L(x)`, `lokyn.L(y)`, `lokyn.L(x + y)`, `lokyn.L(y + x)`)})
+	link(t, root, "y", "a")
+	w := openDraft(t, root, t.TempDir())
+	must(t, linkShown(w, expression(t, w, "x").Var, engine.Keys{"b"}))
+	must(t, resetShown(w, expression(t, w, "y").Var))
+	must(t, ignoreShown(w, expression(t, w, "x + y").Var))
+	must(t, linkShown(w, expression(t, w, "y + x").Var, engine.Keys{"b"}))
+	flush(t, w)
+	same := openDraft(t, root, filepath.Dir(w.draft.path))
+	must(t, same.RestoreDraft())
+	requireLink(t, same, "x", engine.VariableLinked, "b")
+	requireLink(t, same, "y", engine.VariableUnresolved)
+	requireLink(t, same, "x + y", engine.VariableIgnored)
+
+	// The code of one changed since, and the expression of another is gone.
+	flush(t, w)
+	write(t, root, files{"a.go": source(calls("a", "b"), `lokyn.L(x)`, `lokyn.L(x)`, `lokyn.L(y)`, `lokyn.L(x + y)`)})
+	again := openDraft(t, root, filepath.Dir(w.draft.path))
+	must(t, again.RestoreDraft())
+	requireLink(t, again, "x", engine.VariableReview, "b")
+	if n := len(again.current.links.fingerprints); n != 2 {
+		t.Errorf("%d fingerprints, want none for the expression that is gone", n)
+	}
+}
+
+func TestDraftsThatCannotBeUsed(t *testing.T) {
+	root, dir := newProject(t, files{"a.go": source(calls("a"))}), t.TempDir()
+	path := openDraft(t, root, dir).draft.path
+	put := func(content string) *Workspace {
+		t.Helper()
+		must(t, os.WriteFile(path, []byte(content), 0o600))
+		w := openDraft(t, root, dir)
+		if _, ok := w.Draft(); ok {
+			t.Errorf("%q is offered", content)
+		}
+		if err := w.DraftError(); err == nil || !strings.Contains(err.Error(), dir) {
+			t.Errorf("%q: error = %v", content, err)
+		}
+		must(t, w.SetText("a", "en", FormOne, "A"))
+		must(t, w.Close())
+		return w
+	}
+	for _, corrupt := range []string{"{", "", "[]", "{}", `{"Version": 1, "Keys": 3}`} {
+		put(corrupt)
+		kept, err := os.ReadFile(strings.TrimSuffix(path, ".json") + ".corrupt")
+		must(t, err)
+		if string(kept) != corrupt {
+			t.Errorf("kept %q, want %q", kept, corrupt)
+		}
+		if content, err := os.ReadFile(path); err != nil || string(content) == corrupt {
+			t.Errorf("no new draft: %q, %v", content, err)
+		}
+	}
+	for _, foreign := range []string{`{"Version": 2, "Keys": 3}`, `{"Version": 1, "Project": "/other"}`} {
+		w := put(foreign)
+		must(t, w.DiscardDraft())
+		if content, err := os.ReadFile(path); err != nil || string(content) != foreign {
+			t.Errorf("the draft is now %q, %v", content, err)
+		}
+	}
+}
+
+func TestDraftsOfTwoProjects(t *testing.T) {
+	dir := t.TempDir()
+	a, b := openDraft(t, newProject(t, files{"a.go": source(calls("a"))}), dir), openDraft(t, newProject(t, nil), dir)
+	must(t, a.SetText("a", "en", FormOne, "A"))
+	flush(t, a)
+	requireDraft(t, a, true)
+	requireDraft(t, b, false)
+	if again := openDraft(t, b.root, dir); again.DraftError() != nil {
+		t.Error(again.DraftError())
+	} else if _, ok := again.Draft(); ok {
+		t.Error("offered the draft of another project")
+	}
+	var stored draftFile
+	content, err := os.ReadFile(a.draft.path)
+	must(t, err)
+	must(t, json.Unmarshal(content, &stored))
+	if real, _ := filepath.EvalSymlinks(a.root); stored.Project != real {
+		t.Errorf("project = %q, want %q", stored.Project, real)
+	}
+}
+
+// The draft of an earlier session waits for the user, whatever happens.
+func TestPendingDraft(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a", "b"))})
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.SetText("a", "en", FormOne, "old"))
+	again := crash(t, w)
+	must(t, again.SetText("b", "en", FormOne, "new"))
+	requireError(t, again.RestoreDraft(), ErrUnexported)
+	if _, err := again.syncDraft(false); !errors.Is(err, ErrDraftPending) || !errors.Is(again.DraftError(), ErrDraftPending) {
+		t.Errorf("errors = %v, %v", err, again.DraftError())
+	}
+	must(t, again.Export(false))
+	must(t, again.DraftError())
+	must(t, again.RestoreDraft())
+	requireTexts(t, again, "a", "en=old fr=")
+	requireTexts(t, again, "b", "en=new fr=")
+
+	last := crash(t, w)
+	must(t, last.SetText("b", "en", FormOne, "newer"))
+	must(t, last.DiscardDraft())
+	requireDraft(t, last, false)
+	if _, ok := last.Draft(); ok {
+		t.Error("still offered")
+	}
+	requireTexts(t, last, "b", "en=newer fr=")
+	must(t, last.SetText("b", "en", FormOne, "newest"))
+	flush(t, last)
+	requireDraft(t, last, true)
+	must(t, last.Reload())
+	requireDraft(t, last, false)
+}
+
+func TestDraftOfARemovedLanguage(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a"))})
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.SetText("a", "fr", FormOne, "F"))
+	flush(t, w)
+	other := open(t, root)
+	must(t, other.UpdateProject("tr", []string{"en"}))
+	again := openDraft(t, root, filepath.Dir(w.draft.path))
+	if err := again.RestoreDraft(); err == nil || !strings.Contains(err.Error(), `"fr"`) {
+		t.Errorf("error = %v", err)
+	}
+	must(t, again.UpdateProject("tr", []string{"en", "fr"}))
+	must(t, again.RestoreDraft())
+	requireTexts(t, again, "a", "en= fr=F")
+}
+
+func TestDraftCannotBeWritten(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a"))})
+	file := filepath.Join(t.TempDir(), "file")
+	w := openDraft(t, root, file)
+	must(t, os.WriteFile(file, nil, 0o600)) // No folder can be there now.
+	synctest.Test(t, func(t *testing.T) {
+		var notified atomic.Int32 // From the background as well.
+		defer w.OnChange(func() { notified.Add(1) })()
+		must(t, w.SetText("a", "en", FormOne, "A"))
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if err := w.DraftError(); err == nil || !strings.Contains(err.Error(), file) || notified.Load() != 2 {
+			t.Errorf("error = %v after %d notifications", err, notified.Load())
+		}
+		requireTexts(t, w, "a", "en=A fr=")
+		must(t, os.Remove(file))
+		must(t, w.SetText("a", "en", FormOne, "B"))
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		must(t, w.DraftError())
+		requireDraft(t, w, true)
+	})
+}
+
+func TestFilesConcurrentUse(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a", "b")), "tr/en.json": `{"a": "A"}`})
+	w := openDraft(t, root, t.TempDir())
+	var all sync.WaitGroup
+	for i := range 4 {
+		all.Go(func() {
+			defer w.OnChange(func() { _, _ = w.CheckDisk(); w.Draft() })()
+			for j := range 15 {
+				_ = w.SetText("a", "en", FormOne, strings.Repeat("x", i*20+j))
+				switch (i + j) % 6 {
+				case 0:
+					_ = w.Export(j%2 == 0)
+				case 1:
+					_ = w.Reload()
+				case 2:
+					_ = w.UpdateProject("tr", slices.Concat([]string{"en"}, []string{"fr", "de"}[:j%3]))
+				case 3:
+					_, _ = w.syncDraft(true)
+					_ = w.DiscardDraft()
+				case 4:
+					_ = w.Rescan()
+					_, _ = w.CheckExport()
+				case 5:
+					w.Undo()
+					_ = w.RestoreDraft()
+				}
+				_ = w.DraftError()
+			}
+		})
+	}
+	all.Wait()
+	must(t, w.Export(true))
+	requireDirty(t, w, false)
+	requireDraft(t, w, false)
+	if want, got := texts(t, w, "a"), texts(t, open(t, root), "a"); got != want {
+		t.Errorf("exported %q, want %q", got, want)
+	}
+}

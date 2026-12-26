@@ -22,10 +22,7 @@ func (w *Workspace) ConfirmRename(old, new engine.Key) error {
 		if !slices.Contains(w.renamePairs(), pair) {
 			return false, pair.outdated()
 		}
-		next := &state{keys: maps.Clone(w.current.keys), links: w.current.links.renamed(pair)}
-		next.keys[new] = w.renamedEntry(pair)
-		delete(next.keys, old)
-		w.commitRename(next, pair)
+		w.commitRename(w.current.renamed(pair, w.project.ManagedLanguages), pair)
 		return true, nil
 	})
 }
@@ -35,22 +32,32 @@ func (p renamePair) outdated() error {
 }
 
 // checkRename tells why a rename cannot be repeated, if so. Whether the keys are
-// still similar or dismissed does not matter: the user confirmed it.
+// still similar or dismissed does not matter: the user confirmed it. After an export
+// the new key is not New any more.
 func (w *Workspace) checkRename(pair renamePair) error {
 	from, _, hasOld := w.row(pair.old)
 	to, _, hasNew := w.row(pair.new)
-	if !hasOld || !hasNew || from.Plural != to.Plural || !w.canRenameFrom(from) || !w.canRenameTo(to) {
+	if !hasOld || !hasNew || from.Plural != to.Plural || !w.canRenameFrom(from) || !w.canTakeTexts(to) {
 		return pair.outdated()
 	}
 	return nil
 }
 
+// renamed returns s after a rename. The first one of langs is the main language.
+func (s *state) renamed(pair renamePair, langs []engine.Lang) *state {
+	next := &state{keys: maps.Clone(s.keys), links: s.links.renamed(pair)}
+	next.keys[pair.new] = s.renamedEntry(pair, langs)
+	delete(next.keys, pair.old)
+	return next
+}
+
 // renamedEntry returns what the new key holds after a rename.
-func (w *Workspace) renamedEntry(pair renamePair) *entry {
-	next := entry{}
-	if e := w.current.keys[pair.new]; e != nil {
+func (s *state) renamedEntry(pair renamePair, langs []engine.Lang) *entry {
+	next, old := entry{}, s.keys[pair.old]
+	if e := s.keys[pair.new]; e != nil {
 		next = *e
 	}
+	next.from = append(slices.Clone(old.from), pair.old)
 	// What the new key has is at most its own name, which stays where the old key
 	// has no text.
 	own := next.texts
@@ -58,13 +65,13 @@ func (w *Workspace) renamedEntry(pair renamePair) *entry {
 	if next.texts == nil {
 		next.texts = make(map[engine.Lang]engine.Translation)
 	}
-	for lang, t := range w.current.keys[pair.old].texts {
+	for lang, t := range old.texts {
 		if !hasText(t) {
 			if _, ok := own[lang]; ok {
 				continue
 			}
 		}
-		if len(w.project.ManagedLanguages) > 0 && lang == w.project.ManagedLanguages[0] {
+		if len(langs) > 0 && lang == langs[0] {
 			t = withKeyText(t, pair)
 		}
 		t.Key = pair.new

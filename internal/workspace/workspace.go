@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,10 +38,19 @@ type Workspace struct {
 	scan     func() (engine.ScanResult, error)
 	source   func(file string) ([]byte, bool) // The code that the last scan used.
 
-	mu sync.Mutex // Guards what follows. Never held while calling listeners.
+	// filing is held while the project's files are read again or written, and taken
+	// before mu, so that these operations do not mix. Never held in listeners.
+	filing sync.Mutex
+	root   string
+	// Replaced by tests, to do something while the files are used.
+	loadFiles  func(dir string) (engine.ProjectFiles, error)
+	writeFiles func(*engine.Project, engine.KeyLangMap, engine.Stamps) (engine.Stamps, error)
+
+	mu sync.Mutex // Guards what follows. Never held in listeners or to use files.
 	// project has no link decisions: they are in the state, to be undoable.
 	project engine.Project
 	onDisk  map[engine.Key]bool // The keys of the translation files.
+	stamps  engine.Stamps       // Of the files as they were loaded or written.
 	found   *engine.ScanResult  // Replaced, never changed.
 	// sources holds the code that found describes, for the files with expressions.
 	sources map[string][]byte
@@ -57,15 +67,16 @@ type Workspace struct {
 	index     *index   // Use keyIndex(). To be cleared when onDisk or project changes.
 	renames   *renames // Use renamePairs(). To be cleared when places or dismissed changes.
 	listeners []*func()
+	draft     draftKeeper
 }
 
 // Open opens the project of a folder and scans its code. It writes nothing.
 func Open(dir string, o Options) (*Workspace, error) {
-	project, err := engine.OpenProject(dir)
+	files, err := engine.LoadProject(dir)
 	if err != nil {
 		return nil, err
 	}
-	return load(project, o)
+	return load(files, o)
 }
 
 // Create creates a project in a folder that has none and opens it. exportDir is
@@ -85,54 +96,76 @@ func Create(dir, exportDir string, langs []string, o Options) (*Workspace, error
 		return nil, fmt.Errorf("%w; check the folder and try again", err)
 	}
 	// Saved last, so that a folder that cannot be opened gets no project.
-	w, err := load(project, o)
+	translations, stamps, err := engine.LoadTranslations(&project)
 	if err != nil {
 		return nil, err
 	}
-	if err := engine.ProjectSave(&project); err != nil {
+	w, err := load(engine.ProjectFiles{Project: project, Translations: translations, Stamps: stamps}, o)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := engine.SaveProjectFile(&project, stamps)
+	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w; check the folder and try again", file, err)
 	}
+	maps.Copy(w.stamps, saved)
 	return w, nil
 }
 
-func load(project engine.Project, o Options) (*Workspace, error) {
-	translations, err := engine.ImportTranslations(&project)
-	if err != nil {
-		return nil, err
-	}
-	scanner := engine.NewScanner(project.LocationPath)
+func load(files engine.ProjectFiles, o Options) (*Workspace, error) {
+	scanner := engine.NewScanner(files.Project.LocationPath)
 	w := &Workspace{
 		options: o,
+		root:    files.Project.LocationPath,
 		scan:    scanner.Scan,
 		source:  scanner.Source,
 		seen:    make(map[engine.Var]engine.DiscoveredVar),
-		onDisk:  make(map[engine.Key]bool, len(translations)),
+
+		loadFiles:  engine.LoadProject,
+		writeFiles: engine.Export,
 	}
-	for key := range translations {
-		w.onDisk[key] = true
-	}
-	w.history = newHistory(&state{keys: newEntries(translations), links: &links{
-		keys: project.VarsKeysLink, ignored: project.VarsIgnored, fingerprints: project.VarsFingerprint,
-	}})
-	project.VarsKeysLink, project.VarsIgnored, project.VarsFingerprint = nil, nil, nil
-	w.project = project
+	w.adopt(files)
 	if err := w.rescan(); err != nil {
 		return nil, err
 	}
+	w.findDraft()
 	return w, nil
 }
 
-// Close stops the notifications.
-func (w *Workspace) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.listeners = nil
-	return nil
+// adopt makes what was read from the files the current state, without any history.
+func (w *Workspace) adopt(files engine.ProjectFiles) {
+	project := files.Project
+	w.onDisk = make(map[engine.Key]bool, len(files.Translations))
+	for key := range files.Translations {
+		w.onDisk[key] = true
+	}
+	w.history = newHistory(&state{keys: newEntries(files.Translations), links: &links{
+		keys: project.VarsKeysLink, ignored: project.VarsIgnored, fingerprints: project.VarsFingerprint,
+	}})
+	project.VarsKeysLink, project.VarsIgnored, project.VarsFingerprint = nil, nil, nil
+	w.project, w.stamps, w.index = project, files.Stamps, nil
 }
 
-// OnChange calls f once after each edit, undo, redo or dismissal that changed
-// something, and after every Rescan, even one that failed or found nothing new. It
-// runs on the goroutine of that operation. f may use the workspace. A call that is
+// Close stops the notifications and the background work. Edits that are not exported
+// are first written to the recovery draft, unless DiscardDraft was called since the
+// last one; the error tells if that failed. A translation job must have ended before.
+func (w *Workspace) Close() error {
+	w.mu.Lock()
+	w.listeners = nil
+	if w.draft.closed {
+		w.mu.Unlock()
+		return nil
+	}
+	w.draft.closed = true
+	w.draft.stopTimer()
+	w.mu.Unlock()
+	_, err := w.syncDraft(false)
+	return err
+}
+
+// OnChange calls f once after each operation that changed something, and after every
+// Rescan, even one that failed or found nothing new. It runs on the goroutine of that
+// operation, or on another one when the DraftError changes. f may use the workspace. A call that is
 // already on its way can still arrive after cancel.
 func (w *Workspace) OnChange(f func()) (cancel func()) {
 	w.mu.Lock()
@@ -161,7 +194,9 @@ func (w *Workspace) change(operation func() (bool, error)) error {
 	changed, err := func() (bool, error) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		return operation()
+		changed, err := operation()
+		w.scheduleDraft()
+		return changed, err
 	}()
 	if changed {
 		w.notify()
@@ -233,6 +268,7 @@ func (w *Workspace) rescan() error {
 	if len(result.Broken) == 0 {
 		w.dropStaleFingerprints(result.Vars)
 	}
+	w.scheduleDraft() // It holds fingerprints.
 	return nil
 }
 

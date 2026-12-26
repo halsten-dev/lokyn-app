@@ -1,0 +1,320 @@
+package workspace
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/halsten-dev/lokyn-app/engine"
+	"github.com/halsten-dev/lokyn-app/internal/userfile"
+)
+
+var (
+	ErrNoDraft = errors.New("there is no recovery draft")
+	// ErrDraftPending is in the DraftError while edits are not protected.
+	ErrDraftPending = errors.New("new edits are not saved for recovery until the earlier draft is restored or discarded")
+)
+
+const (
+	draftVersion = 1
+	// draftDelay is how long after an edit its draft is written. It is not extended
+	// by more edits, so that typing on does not put it off.
+	draftDelay = time.Second
+)
+
+// draftFile is a recovery draft: the edits that are not exported.
+type draftFile struct {
+	Version int
+	Project string // The folder, to notice a draft that is not for this project.
+	SavedAt time.Time
+	// Files holds the hashes of the project's files that the edits were made on, by
+	// path relative to the project.
+	Files map[string]string
+	edits
+}
+
+// DraftInfo describes the draft of an earlier session.
+type DraftInfo struct {
+	SavedAt      time.Time
+	FilesChanged bool // The project's files are not those that the edits were made on.
+}
+
+// draftKeeper keeps the draft up to date with the edits.
+type draftKeeper struct {
+	// working is held while the draft file is used, and taken before mu.
+	working sync.Mutex
+
+	// The rest is guarded by mu.
+	path    string // Empty if there are no drafts.
+	project string
+	timer   *time.Timer
+	closed  bool
+	// pending is what an earlier session left, until the user decides about it. The
+	// file stays as it is until then.
+	pending *draftFile
+	// blocked means that the file belongs to someone else and must stay as it is.
+	blocked  bool
+	foundErr error // About what was there when the project was opened.
+	writeErr error
+	synced   version // What the file is up to date with.
+}
+
+// version identifies the content of a draft.
+type version struct {
+	current, saved *state
+	links          *links // Scans replace them inside the state.
+}
+
+func (w *Workspace) version() version { return version{w.current, w.saved, w.current.links} }
+
+func (d *draftKeeper) stopTimer() {
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+}
+
+// findDraft looks for the draft of an earlier session. Whatever is wrong with it does
+// not stop the project from opening.
+func (w *Workspace) findDraft() {
+	if w.options.DraftDir == "" {
+		return
+	}
+	d := &w.draft
+	// The same project can be opened by several paths.
+	d.project = w.root
+	if real, err := filepath.EvalSymlinks(w.root); err == nil {
+		d.project = real
+	}
+	hash := sha256.Sum256([]byte(d.project))
+	d.path = filepath.Join(w.options.DraftDir, hex.EncodeToString(hash[:])+".json")
+	d.synced = w.version()
+
+	content, err := os.ReadFile(d.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		d.blocked = true
+		d.foundErr = fmt.Errorf("recovery draft: %w; unexported edits are not saved for recovery until the file can be read", err)
+		return
+	}
+	// The version decides how to read the rest.
+	var head struct{ Version int }
+	var draft draftFile
+	err = json.Unmarshal(content, &head)
+	if err == nil && head.Version > draftVersion {
+		d.blocked = true
+		d.foundErr = fmt.Errorf("recovery draft %s was written by a newer version of the app; open the project with that one. "+
+			"Until then, unexported edits are not saved for recovery", d.path)
+		return
+	}
+	if err == nil {
+		err = json.Unmarshal(content, &draft)
+	}
+	if err == nil && head.Version != draftVersion {
+		err = errors.New("it has no known version")
+	}
+	if err != nil {
+		d.setAside(err)
+		return
+	}
+	if draft.Project != d.project {
+		d.blocked = true
+		d.foundErr = fmt.Errorf("recovery draft %s is for another project, %s; move it away to have unexported edits saved for recovery", d.path, draft.Project)
+		return
+	}
+	d.pending = &draft
+}
+
+// setAside keeps a corrupt draft, from which some text can perhaps still be read, but
+// makes way for the next one.
+func (d *draftKeeper) setAside(reason error) {
+	kept := strings.TrimSuffix(d.path, ".json") + ".corrupt"
+	if err := os.Rename(d.path, kept); err != nil {
+		d.blocked = true
+		d.foundErr = fmt.Errorf("recovery draft %s is corrupt (%w) and cannot be moved: %w; move it away to have unexported edits saved for recovery",
+			d.path, reason, err)
+		return
+	}
+	d.foundErr = fmt.Errorf("recovery draft is corrupt and cannot be restored: %w; it is kept in %s", reason, kept)
+}
+
+// DraftError tells what is wrong with the recovery draft, or nil: one that could not be
+// used when the project was opened, or why the latest edits are not saved for recovery.
+// Neither stops any work. OnChange tells when this changes.
+func (w *Workspace) DraftError() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return errors.Join(w.draft.foundErr, w.draft.writeErr)
+}
+
+// Draft describes the draft that an earlier session left, if there is one. It waits
+// for RestoreDraft or DiscardDraft, whatever else happens. New edits have no draft
+// until then, so ask the user first.
+func (w *Workspace) Draft() (DraftInfo, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.draft.pending == nil {
+		return DraftInfo{}, false
+	}
+	return DraftInfo{
+		SavedAt:      w.draft.pending.SavedAt,
+		FilesChanged: !maps.Equal(w.draft.pending.Files, w.fileHashes(w.stamps)),
+	}, true
+}
+
+func (w *Workspace) fileHashes(stamps engine.Stamps) map[string]string {
+	hashes := make(map[string]string, len(stamps))
+	for path, stamp := range stamps {
+		hashes[w.relative(path)] = hex.EncodeToString(stamp[:])
+	}
+	return hashes
+}
+
+// RestoreDraft applies the draft of an earlier session on top of the current files, as
+// unexported edits that can be undone. Only what the draft touched is replaced. A
+// removal stays out if the key is needed or its texts have changed since, or while
+// removal is locked. The error is ErrNoDraft if there is none, ErrUnexported if there
+// are other edits, and ErrTranslating while a translation runs.
+func (w *Workspace) RestoreDraft() error {
+	return w.change(func() (bool, error) {
+		pending := w.draft.pending
+		switch {
+		case w.translating:
+			return false, ErrTranslating
+		case pending == nil:
+			return false, ErrNoDraft
+		case w.current != w.saved:
+			return false, fmt.Errorf("%w; export or undo them before restoring the draft", ErrUnexported)
+		}
+		for _, key := range pending.Keys {
+			for _, t := range key.Texts {
+				if t.Text != nil && !slices.Contains(w.project.ManagedLanguages, t.Lang) {
+					return false, fmt.Errorf("the draft has texts in %q, which the project does not manage any more; "+
+						"add this language in the project settings first, or discard the draft", t.Lang)
+				}
+			}
+		}
+		w.apply(pending.edits)
+		// The file stays until the next one replaces it, or removes it if every edit
+		// is in the files already.
+		w.draft.pending, w.draft.synced = nil, version{}
+		return true, nil
+	})
+}
+
+// DiscardDraft removes the draft, be it of an earlier session or of the current edits.
+// Those stay, but have no draft until the next one. A draft of a newer version of the
+// app stays.
+func (w *Workspace) DiscardDraft() error {
+	d := &w.draft
+	err := func() error {
+		d.working.Lock()
+		defer d.working.Unlock()
+		w.mu.Lock()
+		if d.path == "" || d.blocked {
+			w.mu.Unlock()
+			return nil
+		}
+		d.stopTimer()
+		discarded := w.version()
+		w.mu.Unlock()
+
+		if err := removeDraft(d.path); err != nil {
+			return err
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		d.pending, d.synced, d.writeErr = nil, discarded, nil
+		return nil
+	}()
+	w.notify()
+	return err
+}
+
+func removeDraft(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing the recovery draft: %w; delete the file", err)
+	}
+	return nil
+}
+
+// scheduleDraft has the draft brought up to date soon if it is not. Called with mu.
+func (w *Workspace) scheduleDraft() {
+	d := &w.draft
+	if d.path == "" || d.closed || d.timer != nil || d.synced == w.version() {
+		return
+	}
+	d.timer = time.AfterFunc(draftDelay, func() {
+		if changed, _ := w.syncDraft(true); changed {
+			w.notify()
+		}
+	})
+}
+
+// syncDraft writes the draft of the current edits, or removes it if there are none. It
+// reports whether that made a difference to DraftError. In the background it does
+// nothing any more once the project is closed.
+func (w *Workspace) syncDraft(background bool) (changed bool, err error) {
+	d := &w.draft
+	d.working.Lock()
+	defer d.working.Unlock()
+
+	w.mu.Lock()
+	if background {
+		d.timer = nil // Edits from here on need another one.
+	}
+	now := w.version()
+	if d.path == "" || d.blocked || background && d.closed || d.synced == now {
+		w.mu.Unlock()
+		return false, nil
+	}
+	current, saved := *w.current, *w.saved // Scans change the links in the originals.
+	pending, langs := d.pending != nil, w.project.ManagedLanguages
+	draft := draftFile{Version: draftVersion, Project: d.project, SavedAt: time.Now().UTC(), Files: w.fileHashes(w.stamps)}
+	w.mu.Unlock()
+
+	if now.current != now.saved {
+		draft.edits = diff(&saved, &current, langs)
+	}
+	switch {
+	case pending && draft.empty():
+	case pending:
+		err = ErrDraftPending
+	case draft.empty():
+		err = removeDraft(d.path)
+	default:
+		err = d.write(draft)
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err == nil {
+		d.synced = now
+	}
+	changed = (err == nil) != (d.writeErr == nil)
+	d.writeErr = err
+	return changed, err
+}
+
+func (d *draftKeeper) write(draft draftFile) error {
+	content, err := json.Marshal(draft)
+	if err == nil {
+		err = userfile.Write(d.path, content)
+	}
+	if err != nil {
+		return fmt.Errorf("saving unexported edits for recovery: %w; check the folder, or export soon", err)
+	}
+	return nil
+}

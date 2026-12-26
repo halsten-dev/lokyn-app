@@ -27,6 +27,8 @@ type entry struct {
 	kind keyKind
 	// manual is a key that the user created since the project was opened.
 	manual bool
+	// from holds the keys that this one was renamed from, the last one at the end.
+	from []engine.Key
 }
 
 type keyKind int
@@ -209,7 +211,7 @@ func (h *history) move(from, to *[]step) {
 // stay the same states, so this is no edit.
 func (h *history) dropStaleFingerprints(vars engine.DiscoveredVars) {
 	known := make(map[*links]*links) // Most states share theirs.
-	for _, steps := range [][]step{h.undo, {{state: h.current}}, h.redo} {
+	for _, steps := range [][]step{h.undo, {{state: h.current}, {state: h.saved}}, h.redo} {
 		for _, step := range steps {
 			s := step.state
 			dropped, ok := known[s.links]
@@ -292,7 +294,13 @@ func (w *Workspace) Redo() error {
 			return false, ErrNothingToRedo
 		}
 		if removed := w.redo[len(w.redo)-1].removed; len(removed) > 0 {
-			if err := w.checkRemoval(removed); err != nil {
+			// Undoing past an export brings back the keys without text, but as those are
+			// not in the files any more, there is nothing left to remove.
+			there := slices.DeleteFunc(slices.Clone(removed), func(k engine.Key) bool {
+				_, _, ok := w.row(k)
+				return !ok
+			})
+			if err := w.checkRemoval(there); err != nil {
 				return false, err
 			}
 		}

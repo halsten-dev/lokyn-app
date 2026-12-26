@@ -1,0 +1,259 @@
+package workspace
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+
+	"github.com/halsten-dev/lokyn-app/engine"
+)
+
+// edits is the difference between two states, in a form that can be stored and applied
+// to another state. Values from before are kept to tell what was touched.
+type edits struct {
+	Keys  []keyEdit  `json:",omitempty"`
+	Links []linkEdit `json:",omitempty"`
+}
+
+type keyEdit struct {
+	Key engine.Key
+	// RenamedFrom is the key whose texts moved to this one. Loaded then tells what
+	// the rename alone would have made of them, and Texts has all of them.
+	RenamedFrom *engine.Key `json:",omitempty"`
+	Removed     bool        `json:",omitempty"`
+	Created     bool        `json:",omitempty"` // By hand.
+	LoadedKind  keyKind     `json:",omitempty"`
+	Kind        keyKind     `json:",omitempty"`
+	Texts       []textEdit  `json:",omitempty"`
+}
+
+// textEdit is the translation of a key before and after. Both can be nil.
+type textEdit struct {
+	Lang         engine.Lang
+	Loaded, Text *engine.Translation
+}
+
+type linkEdit struct {
+	Var          engine.Var
+	Loaded, Link *decision // Nil if there is none.
+}
+
+// decision is what the user decided about an expression.
+type decision struct {
+	Keys        engine.Keys `json:",omitempty"`
+	Ignored     bool        `json:",omitempty"`
+	Fingerprint string      `json:",omitempty"`
+}
+
+func (l *links) decision(v engine.Var) *decision {
+	d := &decision{l.keys[v], l.ignored[v], l.fingerprints[v]}
+	if len(d.Keys) == 0 && !d.Ignored && d.Fingerprint == "" {
+		return nil
+	}
+	return d
+}
+
+// sameLink ignores the code that the decisions were made for.
+func sameLink(a, b *decision) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return slices.Equal(a.Keys, b.Keys) && a.Ignored == b.Ignored
+}
+
+// diff returns the edits that lead from base to next.
+func diff(base, next *state, langs []engine.Lang) edits {
+	var e edits
+	origins := make(map[engine.Key]*engine.Key)
+	for _, key := range slices.Sorted(maps.Keys(next.keys)) {
+		if old, ok := next.renameSince(base, key); ok {
+			origins[key] = &old
+			base = base.renamed(renamePair{old, key}, langs)
+		}
+	}
+
+	keys := maps.Clone(base.keys)
+	maps.Copy(keys, next.keys)
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		before, after := base.keys[key], next.keys[key]
+		if before == after {
+			continue
+		}
+		edit := keyEdit{Key: key, RenamedFrom: origins[key], Removed: after == nil}
+		if before != nil {
+			edit.LoadedKind = before.kind
+		}
+		if after != nil {
+			edit.Kind = after.kind
+			edit.Created = after.manual && (before == nil || !before.manual)
+		}
+		for _, lang := range langs {
+			loaded, text := before.textIn(lang), after.textIn(lang)
+			if !sameText(loaded, text) || edit.Removed && loaded != nil || edit.RenamedFrom != nil && text != nil {
+				edit.Texts = append(edit.Texts, textEdit{lang, loaded, text})
+			}
+		}
+		if edit.Removed || edit.Created || edit.RenamedFrom != nil || edit.Kind != edit.LoadedKind || len(edit.Texts) > 0 {
+			e.Keys = append(e.Keys, edit)
+		}
+	}
+
+	if base.links == next.links {
+		return e
+	}
+	variables := make(map[engine.Var]bool)
+	for _, l := range []*links{base.links, next.links} {
+		for v := range l.keys {
+			variables[v] = true
+		}
+		for v := range l.ignored {
+			variables[v] = true
+		}
+		for v := range l.fingerprints {
+			variables[v] = true
+		}
+	}
+	for _, v := range slices.Sorted(maps.Keys(variables)) {
+		before, after := base.links.decision(v), next.links.decision(v)
+		if !sameLink(before, after) || before != nil && before.Fingerprint != after.Fingerprint {
+			e.Links = append(e.Links, linkEdit{v, before, after})
+		}
+	}
+	return e
+}
+
+func (e edits) empty() bool { return len(e.Keys) == 0 && len(e.Links) == 0 }
+
+// renameSince returns the key of base that key was renamed from, if any. Keys that it
+// had only in between do not count.
+func (s *state) renameSince(base *state, key engine.Key) (engine.Key, bool) {
+	if base.keys[key].hasTextOtherThan(string(key)) {
+		return "", false
+	}
+	for _, old := range slices.Backward(s.keys[key].from) {
+		if e := base.keys[old]; e != nil && e.hasText() && s.keys[old] == nil {
+			return old, true
+		}
+	}
+	return "", false
+}
+
+// apply makes the edits on top of the current state, in several undo steps if there
+// are renames or removals, whose rules apply again when they are repeated. A rename
+// or removal that those rules forbid by now is left out, but no text is.
+func (w *Workspace) apply(e edits) {
+	langs := w.project.ManagedLanguages
+	alone := make(map[engine.Key]bool) // Keys whose rename was left out.
+	for _, edit := range e.Keys {
+		if edit.RenamedFrom == nil {
+			continue
+		}
+		pair := renamePair{*edit.RenamedFrom, edit.Key}
+		if row, _, ok := w.row(pair.old); ok && w.canRenameFrom(row) && !w.current.keys[pair.new].hasTextOtherThan(string(pair.new)) {
+			w.commitRename(w.current.renamed(pair, langs), pair)
+		} else {
+			alone[edit.Key] = true
+		}
+	}
+
+	next := &state{keys: maps.Clone(w.current.keys), links: w.current.links.with(e.Links)}
+	for _, edit := range e.Keys {
+		if !edit.Removed {
+			next.keys[edit.Key] = edit.applyTo(next.keys[edit.Key], alone[edit.Key])
+		}
+	}
+	if len(w.found.Broken) == 0 {
+		// Else an expression that gets the ID of one that is gone could be settled.
+		next.links = next.links.withoutStale(w.found.Vars)
+	}
+	if !diff(w.current, next, langs).empty() {
+		w.commit(next)
+	}
+
+	next = &state{keys: maps.Clone(w.current.keys), links: w.current.links}
+	var removed []engine.Key
+	for _, edit := range e.Keys {
+		if edit.Removed && edit.sameAsLoaded(w.current.keys[edit.Key], langs) && w.checkRemoval([]engine.Key{edit.Key}) == nil {
+			delete(next.keys, edit.Key)
+			removed = append(removed, edit.Key)
+		}
+	}
+	if len(removed) > 0 {
+		w.commitRemoval(next, removed)
+	}
+}
+
+// applyTo returns the entry of the key, which may be nil, with the edit. If alone is
+// true, texts that a rename should have brought are filled in.
+func (k keyEdit) applyTo(e *entry, alone bool) *entry {
+	next := entry{}
+	if e != nil {
+		next = *e
+	}
+	next.manual = next.manual || k.Created
+	if k.Kind != k.LoadedKind {
+		next.kind = k.Kind
+	}
+	next.texts = maps.Clone(next.texts)
+	if next.texts == nil {
+		next.texts = make(map[engine.Lang]engine.Translation)
+	}
+	for _, t := range k.Texts {
+		now := next.textIn(t.Lang)
+		merged := mergeText(t.Loaded, t.Text, now)
+		if alone && t.Text != nil {
+			switch {
+			case now == nil || !hasText(*now):
+				merged = t.Text
+			case merged.IsPlural == t.Text.IsPlural:
+				filled := *merged
+				filled.OneValue = cmp.Or(filled.OneValue, t.Text.OneValue)
+				filled.OtherValue = cmp.Or(filled.OtherValue, t.Text.OtherValue)
+				merged = &filled
+			}
+		}
+		if merged != nil {
+			next.texts[t.Lang] = *merged
+		}
+	}
+	return &next
+}
+
+// sameAsLoaded reports whether a key still has the texts that were removed.
+func (k keyEdit) sameAsLoaded(e *entry, langs []engine.Lang) bool {
+	loaded := make(map[engine.Lang]*engine.Translation)
+	for _, t := range k.Texts {
+		loaded[t.Lang] = t.Loaded
+	}
+	return !slices.ContainsFunc(langs, func(lang engine.Lang) bool { return !sameText(e.textIn(lang), loaded[lang]) })
+}
+
+// with returns l with the edits. A decision that was removed stays if it is not the
+// one from before.
+func (l *links) with(all []linkEdit) *links {
+	if len(all) == 0 {
+		return l
+	}
+	next := &links{keys: maps.Clone(l.keys), ignored: maps.Clone(l.ignored), fingerprints: maps.Clone(l.fingerprints)}
+	for _, edit := range all {
+		if edit.Link == nil && !sameLink(edit.Loaded, l.decision(edit.Var)) {
+			continue
+		}
+		delete(next.keys, edit.Var)
+		delete(next.ignored, edit.Var)
+		delete(next.fingerprints, edit.Var)
+		if edit.Link == nil {
+			continue
+		}
+		if len(edit.Link.Keys) > 0 {
+			next.keys[edit.Var] = edit.Link.Keys
+		}
+		if edit.Link.Ignored {
+			next.ignored[edit.Var] = true
+		}
+		if edit.Link.Fingerprint != "" {
+			next.fingerprints[edit.Var] = edit.Link.Fingerprint
+		}
+	}
+	return next
+}

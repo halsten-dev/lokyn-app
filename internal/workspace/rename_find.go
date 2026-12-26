@@ -93,7 +93,12 @@ func (w *Workspace) canRenameFrom(row KeyRow) bool {
 // canRenameTo reports whether a key is new in the code itself, rather than only in a
 // link, and has no text to lose.
 func (w *Workspace) canRenameTo(row KeyRow) bool {
-	return row.New && !row.Problem && w.usages().keys[row.Key].literal &&
+	return row.New && w.canTakeTexts(row)
+}
+
+func (w *Workspace) canTakeTexts(row KeyRow) bool {
+	used := w.usages().keys[row.Key]
+	return used != nil && used.literal && !row.Problem &&
 		!w.current.keys[row.Key].hasTextOtherThan(string(row.Key))
 }
 

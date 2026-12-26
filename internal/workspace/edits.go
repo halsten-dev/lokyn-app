@@ -24,6 +24,10 @@ var (
 
 	ErrRenameOutdated = errors.New("the code or the texts have changed since the rename was suggested")
 
+	// ErrChangedOnDisk names the files that were changed outside the app.
+	ErrChangedOnDisk = engine.ErrChangedOnDisk
+	ErrUnexported    = errors.New("there are edits that are not exported")
+
 	ErrNothingToRedo = errors.New("there is nothing to redo")
 )
 

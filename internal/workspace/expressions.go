@@ -136,6 +136,10 @@ var statusOrder = []engine.VariableStatus{
 func (w *Workspace) Expressions(search string) []ExpressionRow {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.expressions(search)
+}
+
+func (w *Workspace) expressions(search string) []ExpressionRow {
 	search = strings.ToLower(search)
 	matches := func(text string) bool { return strings.Contains(strings.ToLower(text), search) }
 	var rows []ExpressionRow
