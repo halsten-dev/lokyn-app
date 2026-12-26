@@ -136,6 +136,7 @@ func (x *harness) waitText(text string) {
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		x.settle()
 		if x.sees(text) {
+			x.settle() // As in wait.
 			return
 		}
 	}
@@ -215,3 +216,25 @@ func leaveDraft(t *testing.T, c Config, root string) {
 
 // pause gives other goroutines a moment.
 func (x *harness) pause() { time.Sleep(time.Millisecond) }
+
+// A decision about what a test has waited for counts at once, whichever frame of settle
+// brought it.
+func TestWaitTextLeavesTimeToSee(t *testing.T) {
+	for late := range 3 {
+		text, frames, seen := fluidui.NewProperty(""), 0, time.Time{}
+		var x *harness
+		content := fluidui.Text("").BindText(text).WithBeforeLayout(func(_ *fluidui.UI, w *fluidui.Widget) {
+			if frames++; frames == 6+late {
+				text.Set("here")
+			}
+			if w.Text != "" && seen.IsZero() {
+				seen = x.now
+			}
+		})
+		x = mount(t, 480, 400, content)
+		x.waitText("here")
+		if got := x.now.Sub(seen) - time.Second; got < timeToSee { // The last frame is on screen until now.
+			t.Errorf("frame %d: seen for %v", late, got)
+		}
+	}
+}
