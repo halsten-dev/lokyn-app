@@ -111,10 +111,18 @@ type field struct {
 	form Form
 }
 
-// history holds the current state and those that undo and redo go to.
+// step is an edit that can be undone or repeated.
+type step struct {
+	state *state // The one that undoing or repeating the edit goes to.
+	// removed holds the keys of a RemoveUnused, whose rules apply again when it is
+	// repeated. Other edits that drop a key, such as a rename, leave it empty.
+	removed []engine.Key
+}
+
+// history holds the current state and the steps from it.
 type history struct {
 	current    *state
-	undo, redo []*state
+	undo, redo []step
 	saved      *state // The state that the project's files hold.
 	// typing is the field that the last step is about, if more text typed there
 	// belongs to the same step. To be cleared when the current state is saved.
@@ -127,11 +135,17 @@ func newHistory(s *state) history {
 
 // commit makes next the current state, as a new step.
 func (h *history) commit(next *state) {
-	h.undo = append(h.undo, h.current)
+	h.undo = append(h.undo, step{state: h.current})
 	if len(h.undo) > maxUndo {
 		h.undo = slices.Delete(h.undo, 0, len(h.undo)-maxUndo)
 	}
 	h.current, h.redo, h.typing = next, nil, nil
+}
+
+// commitRemoval is commit for a RemoveUnused of keys.
+func (h *history) commitRemoval(next *state, keys []engine.Key) {
+	h.commit(next)
+	h.undo[len(h.undo)-1].removed = slices.Clone(keys)
 }
 
 // commitTyping is commit for text typed in f. Typing on in a field is one step,
@@ -143,7 +157,7 @@ func (h *history) commitTyping(f field, next *state, text string) {
 		return
 	}
 	last := len(h.undo) - 1
-	if before := h.undo[last]; before.text(f) == text {
+	if before := h.undo[last].state; before.text(f) == text {
 		h.current, h.typing = before, nil
 		h.undo = slices.Delete(h.undo, last, last+1)
 		return
@@ -166,16 +180,14 @@ func textOf(t engine.Translation, f Form) string {
 	return t.OneValue
 }
 
-// step moves the current state to the end of to and takes the last one of from.
-func (h *history) step(from, to *[]*state) bool {
+// move takes the last step of from, which must have one, and adds the way back
+// to the end of to.
+func (h *history) move(from, to *[]step) {
 	last := len(*from) - 1
-	if last < 0 {
-		return false
-	}
-	*to = append(*to, h.current)
-	h.current, h.typing = (*from)[last], nil
+	taken := (*from)[last]
+	*to = append(*to, step{state: h.current, removed: taken.removed})
+	h.current, h.typing = taken.state, nil
 	*from = slices.Delete(*from, last, last+1)
-	return true
 }
 
 // dropStaleFingerprints forgets the code of the decisions about expressions that
@@ -184,8 +196,9 @@ func (h *history) step(from, to *[]*state) bool {
 // stay the same states, so this is no edit.
 func (h *history) dropStaleFingerprints(vars engine.DiscoveredVars) {
 	known := make(map[*links]*links) // Most states share theirs.
-	for _, states := range [][]*state{h.undo, {h.current}, h.redo} {
-		for _, s := range states {
+	for _, steps := range [][]step{h.undo, {{state: h.current}}, h.redo} {
+		for _, step := range steps {
+			s := step.state
 			dropped, ok := known[s.links]
 			if !ok {
 				dropped = s.links.withoutStale(vars)
@@ -206,18 +219,33 @@ func (l *links) withoutStale(vars engine.DiscoveredVars) *links {
 }
 
 // Undo takes back the last step and reports whether there was one.
-func (w *Workspace) Undo() bool { return w.move(&w.undo, &w.redo) }
-
-// Redo repeats the last step taken back and reports whether there was one.
-func (w *Workspace) Redo() bool { return w.move(&w.redo, &w.undo) }
-
-func (w *Workspace) move(from, to *[]*state) bool {
-	moved := false
+func (w *Workspace) Undo() bool {
+	undone := false
 	_ = w.change(func() (bool, error) {
-		moved = w.step(from, to)
-		return moved, nil
+		if undone = len(w.undo) > 0; undone {
+			w.move(&w.undo, &w.redo)
+		}
+		return undone, nil
 	})
-	return moved
+	return undone
+}
+
+// Redo repeats the last step taken back. A removal of unused keys is checked again,
+// since the code can have changed: if it is refused, with ErrLocked or
+// ErrNotUnused, nothing changes and the step stays for later.
+func (w *Workspace) Redo() error {
+	return w.change(func() (bool, error) {
+		if len(w.redo) == 0 {
+			return false, ErrNothingToRedo
+		}
+		if removed := w.redo[len(w.redo)-1].removed; len(removed) > 0 {
+			if err := w.checkRemoval(removed); err != nil {
+				return false, err
+			}
+		}
+		w.move(&w.redo, &w.undo)
+		return true, nil
+	})
 }
 
 func (w *Workspace) CanUndo() bool {
@@ -226,6 +254,7 @@ func (w *Workspace) CanUndo() bool {
 	return len(w.undo) > 0
 }
 
+// CanRedo reports whether there is a step to repeat, even if Redo may refuse it.
 func (w *Workspace) CanRedo() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

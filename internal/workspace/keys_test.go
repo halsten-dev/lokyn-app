@@ -66,6 +66,18 @@ func TestKeyStates(t *testing.T) {
 	}
 }
 
+// A language whose text is singular lacks a form of a plural key.
+func TestMissingFormOfAMixedKey(t *testing.T) {
+	w := openFiles(t, files{
+		"a.go":       source(`lokyn.P("a", 2)`),
+		"tr/en.json": `{"a": {"One": "1", "Other": "2"}}`,
+		"tr/fr.json": `{"a": "M"}`,
+	})
+	if row := detail(t, w, "a").KeyRow; !row.Plural || !row.Missing || !row.Problem {
+		t.Errorf("row = %+v", row)
+	}
+}
+
 func TestExpressionsCountUnresolvedAndToReview(t *testing.T) {
 	root := newProject(t, files{"a.go": source(`lokyn.L(x)`, `lokyn.L(y)`), "tr/en.json": `{"a": "A", "b": "B"}`})
 	decide(t, root, func(p *engine.Project, vars map[string]engine.DiscoveredVar, all engine.DiscoveredVars) {

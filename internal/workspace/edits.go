@@ -16,6 +16,8 @@ var (
 	ErrKeyEmpty   = errors.New("a key cannot be empty")
 	ErrNotUnused  = errors.New("the key is not unused")
 	ErrUnknownKey = errors.New("the key does not exist")
+
+	ErrNothingToRedo = errors.New("there is nothing to redo")
 )
 
 // known returns the row of a key, or ErrUnknownKey.
@@ -192,28 +194,37 @@ func (w *Workspace) removalLock() Lock {
 	return Unlocked
 }
 
+// checkRemoval tells why the keys cannot be removed as unused ones, if so.
+func (w *Workspace) checkRemoval(keys []engine.Key) error {
+	switch w.removalLock() {
+	case LockedByExpressions:
+		return fmt.Errorf("%w: first decide on the expressions that are unresolved or to review", ErrLocked)
+	case LockedByBrokenFiles:
+		file := w.found.Broken[0].File
+		if file == "." {
+			file = w.project.LocationPath
+		}
+		return fmt.Errorf("%w: first correct %s, which cannot be read, and scan again", ErrLocked, file)
+	}
+	for _, key := range keys {
+		if row, _, ok := w.row(key); !ok || !row.Unused {
+			return fmt.Errorf("key %q: %w; nothing was removed", key, ErrNotUnused)
+		}
+	}
+	return nil
+}
+
 // RemoveUnused removes unused keys and their translations, all of them or none.
 func (w *Workspace) RemoveUnused(keys []engine.Key) error {
 	return w.change(func() (bool, error) {
-		switch w.removalLock() {
-		case LockedByExpressions:
-			return false, fmt.Errorf("%w: first decide on the expressions that are unresolved or to review", ErrLocked)
-		case LockedByBrokenFiles:
-			return false, fmt.Errorf("%w: first correct %s, which cannot be read", ErrLocked, w.found.Broken[0].File)
-		}
-		for _, key := range keys {
-			if row, _, ok := w.row(key); !ok || !row.Unused {
-				return false, fmt.Errorf("key %q: %w; nothing was removed", key, ErrNotUnused)
-			}
-		}
-		if len(keys) == 0 {
-			return false, nil
+		if err := w.checkRemoval(keys); err != nil || len(keys) == 0 {
+			return false, err
 		}
 		next := &state{keys: maps.Clone(w.current.keys), links: w.current.links}
 		for _, key := range keys {
 			delete(next.keys, key)
 		}
-		w.commit(next)
+		w.commitRemoval(next, keys)
 		return true, nil
 	})
 }

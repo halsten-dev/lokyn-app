@@ -20,9 +20,10 @@ func TestSetTextUndoRedo(t *testing.T) {
 		"a.go":       source(`lokyn.L("a")`, `lokyn.P("p", 2)`),
 		"tr/en.json": `{"a": "A", "p": {"One": "1", "Other": "2", "few": "3"}}`,
 	})
-	if w.Dirty() || w.CanUndo() || w.CanRedo() || w.Undo() || w.Redo() {
+	if w.Dirty() || w.CanUndo() || w.CanRedo() || w.Undo() {
 		t.Error("a workspace starts with edits")
 	}
+	requireError(t, w.Redo(), ErrNothingToRedo)
 	must(t, w.SetText("a", "en", FormOne, "B"))
 	must(t, w.SetText("a", "en", FormOne, "Be"))
 	must(t, w.SetText("a", "en", FormOne, "Bed\nroom"))
@@ -54,9 +55,7 @@ func TestSetTextUndoRedo(t *testing.T) {
 		check(i)
 	}
 	for i := 1; i < len(steps); i++ {
-		if !w.Redo() {
-			t.Fatal("cannot redo")
-		}
+		must(t, w.Redo())
 		check(i)
 	}
 
@@ -164,7 +163,7 @@ func TestCreateKey(t *testing.T) {
 	w.Undo()
 	w.Undo()
 	requireKeys(t, w, FilterAll, "a b")
-	w.Redo()
+	must(t, w.Redo())
 	requireKeys(t, w, FilterAll, "a b m")
 }
 
@@ -282,4 +281,72 @@ func TestRemoveUnused(t *testing.T) {
 	if w.Dirty() {
 		t.Error("dirty after undoing the removal")
 	}
+}
+
+// The code can change between a removal and its repetition.
+func TestRedoChecksRemovalsAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code string
+		want error
+	}{
+		"key in use":            {source(`lokyn.L("a")`), ErrNotUnused},
+		"unresolved expression": {source(`lokyn.L(x)`), ErrLocked},
+		"broken file":           {"package", ErrLocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newProject(t, files{"a.go": source(), "tr/en.json": `{"a": "A", "b": "B"}`})
+			w := open(t, root)
+			must(t, w.RemoveUnused([]engine.Key{"a", "b"}))
+			must(t, w.CreateKey("c", false))
+			w.Undo()
+			w.Undo()
+			write(t, root, files{"a.go": tc.code})
+			rescan(t, w)
+			notified := false
+			defer w.OnChange(func() { notified = true })()
+			requireError(t, w.Redo(), tc.want)
+			requireKeys(t, w, FilterAll, "a b")
+			requireTexts(t, w, "a", "en=A fr=")
+			if notified || w.Dirty() || w.CanUndo() || !w.CanRedo() {
+				t.Errorf("notified %v, dirty %v, can undo %v, can redo %v", notified, w.Dirty(), w.CanUndo(), w.CanRedo())
+			}
+
+			// The step waits until it is allowed, and stays a removal.
+			write(t, root, files{"a.go": source()})
+			rescan(t, w)
+			must(t, w.Redo())
+			requireKeys(t, w, FilterAll, "")
+			w.Undo()
+			write(t, root, files{"a.go": tc.code})
+			rescan(t, w)
+			requireError(t, w.Redo(), tc.want)
+			write(t, root, files{"a.go": source()})
+			rescan(t, w)
+			must(t, w.Redo())
+			must(t, w.Redo())
+			requireKeys(t, w, FilterAll, "c")
+		})
+	}
+}
+
+// Undo and redo of the other edits change only what the edit itself did.
+func TestOtherStepsAfterARescan(t *testing.T) {
+	root := newProject(t, files{"a.go": source(), "tr/en.json": `{"a": "A"}`})
+	w := open(t, root)
+	must(t, w.SetPlural("a", true))
+	must(t, w.CreateKey("c", false))
+	must(t, w.SetText("c", "en", FormOne, "C"))
+	write(t, root, files{"a.go": source(`lokyn.P("a", 2)`, `lokyn.L("c")`, `lokyn.L(x)`)})
+	rescan(t, w)
+	w.Undo() // The text of c, typed by the user.
+	w.Undo()
+	requireTexts(t, w, "a", "en=A/A fr=/")
+	requireTexts(t, w, "c", "en= fr=")
+	w.Undo()
+	requireTexts(t, w, "a", "en=A fr=")
+	for range 3 {
+		must(t, w.Redo())
+	}
+	requireTexts(t, w, "a", "en=A/A fr=/")
+	requireTexts(t, w, "c", "en=C fr=")
 }

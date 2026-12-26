@@ -246,9 +246,7 @@ func TestRescanKeepsEditsAndHistory(t *testing.T) {
 		t.Fatal("the edit is not in the history")
 	}
 	requireTexts(t, w, "a", "en=A fr=")
-	if !w.Redo() {
-		t.Fatal("cannot redo")
-	}
+	must(t, w.Redo())
 	requireTexts(t, w, "a", "en=Edited fr=")
 }
 
@@ -286,6 +284,9 @@ func TestFailedRescan(t *testing.T) {
 	requireTexts(t, w, "a", "en=A fr=")
 	if got := w.RemovalLock(); got != LockedByBrokenFiles {
 		t.Errorf("lock = %d", got)
+	}
+	if err := w.RemoveUnused([]engine.Key{"old"}); !errors.Is(err, ErrLocked) || !strings.Contains(err.Error(), w.Project().LocationPath) {
+		t.Errorf("error = %v, want one that names the project folder", err)
 	}
 	w.scan = good
 	rescan(t, w)
@@ -331,7 +332,7 @@ func TestUndoKeepsStaleDecisionsToReview(t *testing.T) {
 	if w.Dirty() {
 		t.Error("forgetting fingerprints made the workspace dirty")
 	}
-	for w.Redo() {
+	for w.Redo() == nil {
 		check("after redo")
 	}
 }
@@ -406,8 +407,8 @@ func TestOnChange(t *testing.T) {
 	step("same text", 0, func() { must(t, w.SetText("a", "en", FormOne, "x")) })
 	step("RemoveUnused", 1, func() { must(t, w.RemoveUnused([]engine.Key{"b", "c"})) })
 	step("Undo", 1, func() { w.Undo() })
-	step("Redo", 1, func() { w.Redo() })
-	step("nothing to redo", 0, func() { w.Redo() })
+	step("Redo", 1, func() { must(t, w.Redo()) })
+	step("nothing to redo", 0, func() { _ = w.Redo() })
 	step("Rescan", 1, func() { rescan(t, w) })
 	step("refused edit", 0, func() { _ = w.CreateKey("a", false) })
 
@@ -485,7 +486,7 @@ func TestConcurrentUse(t *testing.T) {
 				_ = w.CreateKey(engine.Key(fmt.Sprint("k", i, j)), j%2 == 0)
 				_ = w.SetPlural("b", j%2 == 0)
 				w.Undo()
-				w.Redo()
+				_ = w.Redo()
 				w.Keys(FilterMissing, "a")
 				w.Key("a")
 				w.Project()

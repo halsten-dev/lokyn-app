@@ -153,7 +153,7 @@ func (w *Workspace) row(key engine.Key) (KeyRow, problem, bool) {
 		Unused: used == nil && !e.manual,
 	}
 	for _, lang := range w.project.ManagedLanguages {
-		if t := translation(key, lang, e, row.Plural); t.OneValue == "" || t.IsPlural && t.OtherValue == "" {
+		if t := translation(key, lang, e, row.Plural); t.OneValue == "" || row.Plural && t.OtherValue == "" {
 			row.Missing = true
 			break
 		}

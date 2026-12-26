@@ -115,7 +115,8 @@ func (w *Workspace) Close() error {
 	return nil
 }
 
-// OnChange calls f once after each operation that changed something, on the
+// OnChange calls f once after each edit, undo or redo that changed something, and
+// after every Rescan, even one that failed or found nothing new. It runs on the
 // goroutine of that operation. f may use the workspace. A call that is already on
 // its way can still arrive after cancel.
 func (w *Workspace) OnChange(f func()) (cancel func()) {
