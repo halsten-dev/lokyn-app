@@ -121,6 +121,8 @@ type step struct {
 	removed []engine.Key
 	// renamed holds the keys of a ConfirmRename, which is checked again as well.
 	renamed *renamePair
+	// restored means that a restored draft made the step, with its own rules for renames.
+	restored bool
 	// dropped holds the expressions whose decisions went with a decision about
 	// another one. Repeating the edit keeps those that are needed again.
 	dropped []engine.Var
@@ -310,7 +312,11 @@ func (w *Workspace) Redo() error {
 		}
 		next := w.redo[len(w.redo)-1]
 		if next.renamed != nil {
-			if err := w.checkRename(*next.renamed); err != nil {
+			err := w.checkRename(*next.renamed)
+			if next.restored && w.canRestoreRename(*next.renamed) {
+				err = nil
+			}
+			if err != nil {
 				return false, err
 			}
 		}

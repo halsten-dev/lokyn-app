@@ -47,6 +47,13 @@ func (w *Workspace) checkRename(pair renamePair) error {
 	return nil
 }
 
+// canRestoreRename is checkRename for a rename of a draft. The type and the use of the new key
+// can come with its other edits, which follow.
+func (w *Workspace) canRestoreRename(pair renamePair) bool {
+	row, _, ok := w.row(pair.old)
+	return ok && w.canRenameFrom(row) && !w.current.keys[pair.new].hasTextOtherThan(string(pair.new))
+}
+
 // renamed returns s after a rename. The first one of langs is the main language.
 func (s *state) renamed(pair renamePair, langs []engine.Lang) *state {
 	next := &state{keys: maps.Clone(s.keys), links: s.links.renamed(pair)}

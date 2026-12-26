@@ -72,10 +72,14 @@ func (m *projectModel) require(want map[string]string) {
 }
 
 // requireNamed is require for a draft that did not fit: every form of a text and every decision
-// is there, or among what was left out.
-func (m *projectModel) requireNamed(want map[string]string) {
+// is there, or among what was left out. Texts that someone else moved to other keys count.
+func (m *projectModel) requireNamed(want map[string]string, outside bool) {
 	m.t.Helper()
 	got, left := m.shown(), fmt.Sprint(m.w.LeftOut())
+	all := ""
+	if outside {
+		all = fmt.Sprint(slices.Collect(maps.Values(got)))
+	}
 	for name, text := range want {
 		kind, rest, _ := strings.Cut(name, " ")
 		switch {
@@ -86,11 +90,76 @@ func (m *projectModel) requireNamed(want map[string]string) {
 			}
 		default:
 			for i, form := range strings.Split(text, `"`) {
-				if i%2 == 1 && !strings.Contains(got[name], `"`+form+`"`) && !strings.Contains(left, `"`+form+`"`) && form != "" {
+				if i%2 == 1 && !strings.Contains(all, `"`+form+`"`) && !strings.Contains(got[name], `"`+form+`"`) && !strings.Contains(left, `"`+form+`"`) && form != "" {
 					m.failf("%s: %s, want %s; left out %s", name, got[name], text, left)
 				}
 			}
 		}
+	}
+}
+
+// outside decides about x and renames a key in the files, as someone else would.
+func (m *projectModel) outside(dir string) {
+	keys := engine.Keys{"a", corrected, typo, "old", "a2"}
+	if old := keys[m.rand.IntN(4)]; m.rand.IntN(2) == 0 {
+		all, err := filepath.Glob(filepath.Join(m.root, dir, "*.json"))
+		must(m.t, err)
+		for _, path := range all {
+			content, err := os.ReadFile(path)
+			must(m.t, err)
+			if bytes.Contains(content, []byte(`"`+string(old)+`2":`)) {
+				continue // The other text would be gone.
+			}
+			must(m.t, os.WriteFile(path, bytes.Replace(content, []byte(`"`+string(old)+`":`), []byte(`"`+string(old)+`2":`), 1), 0o600))
+		}
+		keys = engine.Keys{old + "2"}
+	}
+	decide(m.t, m.root, func(p *engine.Project, vars map[string]engine.DiscoveredVar, all engine.DiscoveredVars) {
+		switch m.rand.IntN(6) {
+		case 0:
+			p.ResetVariable(vars["x"].Var)
+		case 1:
+			p.IgnoreVariable(vars["x"], all)
+		case 2:
+		default:
+			must(m.t, p.LinkVariable(vars["x"], all, keys[m.rand.IntN(len(keys)):][:1]))
+		}
+	})
+}
+
+// requireDecided goes through every step after a restore. x may count as settled only with the
+// decision of the user, if nobody else has changed it, and only when the texts are where they
+// were then. In the files, or if the user did not touch it, the project's decision counts.
+func (m *projectModel) requireDecided(mine, was, theirs *decision, touched bool) {
+	m.t.Helper()
+	v := expression(m.t, m.w, "x").Var
+	final, end := m.w.current, m.shown()
+	conflict := touched && !sameLink(was, theirs) && !sameLink(mine, theirs)
+	if conflict {
+		m.counts["decided by both"]++
+	}
+	walk(m.t, m.w, func(start bool) {
+		d := expression(m.t, m.w, "x")
+		now := m.w.current.links.decision(v)
+		m.counts["states checked"]++
+		switch {
+		case start || !touched && sameLink(now, theirs):
+		case !isSettled(d):
+		case conflict || !sameLink(now, mine) || mine.Fingerprint == "":
+			m.failf("x is settled with %+v; the user had %+v, the project %+v and before %+v", now, mine, theirs, was)
+		case !d.Ignored:
+			for _, key := range d.Keys {
+				if e, last := m.w.current.keys[key], final.keys[key]; last != nil && last.hasText() && (e == nil || !e.hasText()) {
+					m.failf("x is settled with %q, which has no text yet", key)
+				}
+			}
+		}
+		if seen := report(m.t, m.w); conflict && !start && (m.w.removalLock() == Unlocked || !seen.NeedsConfirmation()) {
+			m.failf("nothing asks about x, which both have decided: %+v", now)
+		}
+	})
+	if now := m.shown(); !maps.Equal(now, end) {
+		m.failf("after every step is repeated: %v, want %v", now, end)
 	}
 }
 
@@ -172,15 +241,21 @@ func (m *projectModel) update() {
 }
 
 // restart opens the project again. If branch is true, the project file has other settings
-// then, and the user puts them back before restoring.
-func (m *projectModel) restart(branch bool) {
+// then, and the user puts them back before restoring. If outside is true, someone else has
+// worked on the files.
+func (m *projectModel) restart(branch, outside bool) {
 	want, p, before := m.shown(), m.w.Project(), m.w.LeftOut()
+	x := expression(m.t, m.w, "x").Var
+	mine, was := m.w.current.links.decision(x), m.w.saved.links.decision(x)
 	along := false // Whether texts of another folder came along.
 	flush(m.t, m.w)
 	path := m.w.draft.path
 	m.w.Abandon()
 	draft, _ := os.ReadFile(path)
 	var missing []engine.Lang
+	if outside {
+		m.outside(p.ExportDir)
+	}
 	if branch {
 		dir, langs := p.ExportDir, slices.Clone(p.ManagedLanguages)
 		if n := m.rand.IntN(5); n > 0 {
@@ -224,6 +299,8 @@ func (m *projectModel) restart(branch bool) {
 	}
 	if info, ok := m.w.Draft(); ok {
 		m.counts["restored"]++
+		theirs := m.w.current.links.decision(x)
+		touched := slices.ContainsFunc(m.w.draft.pending.Links, func(l linkEdit) bool { return l.Var == x })
 		newer := m.untouched()
 		err := m.w.RestoreSeen(info)
 		if now := m.shown(); err == nil || errors.Is(err, ErrDraftIncomplete) {
@@ -233,17 +310,25 @@ func (m *projectModel) restart(branch bool) {
 				}
 			}
 		}
+		if err == nil || errors.Is(err, ErrDraftIncomplete) {
+			m.requireDecided(mine, was, theirs, touched)
+		}
+		if !touched && outside { // Nothing of the user's is lost.
+			want["expression x"] = m.shown()["expression x"]
+		}
 		if errors.Is(err, ErrDraftIncomplete) {
 			// The rules can refuse to repeat a rename or removal, or there are other texts.
 			m.counts["restored in part"]++
 			m.countLeftOut(before)
-			m.requireNamed(want)
+			m.requireNamed(want, outside)
 			return
 		}
 		must(m.t, err)
+	} else if outside {
+		return
 	}
-	if along { // With keys that were not there before.
-		m.requireNamed(want)
+	if along || outside { // With keys that were not there before.
+		m.requireNamed(want, outside)
 		return
 	}
 	m.require(want)
@@ -255,7 +340,7 @@ func (m *projectModel) step() {
 	langs := m.w.Project().ManagedLanguages
 	x := expression(m.t, m.w, "x").Var
 	action := []string{"text", "text", "text", "empty", "plural", "singular", "create", "remove", "rename", "link", "ignore", "reset", "undo", "redo",
-		"export", "settings", "settings", "restart", "restart", "branch"}[m.rand.IntN(20)]
+		"export", "settings", "settings", "restart", "restart", "branch", "outside"}[m.rand.IntN(21)]
 	m.n++
 	m.log = append(m.log, fmt.Sprintf("%s %q", action, key))
 	var err error // Edits that are refused change nothing, which is as good.
@@ -289,8 +374,8 @@ func (m *projectModel) step() {
 		m.forget()
 	case "settings":
 		m.update()
-	case "restart", "branch":
-		m.restart(action == "branch")
+	case "restart", "branch", "outside":
+		m.restart(action == "branch", action == "outside")
 	}
 	if err == nil {
 		m.counts[action]++

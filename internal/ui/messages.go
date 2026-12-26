@@ -381,6 +381,14 @@ func leftOutText(l workspace.LeftOut) string {
 			}
 		}
 		return text
+	case l.OfProject:
+		text := fmt.Sprintf(lokyn.L("The project has reset %s."), l.Var)
+		if l.Ignored {
+			text = fmt.Sprintf(lokyn.L("The project now ignores %s."), l.Var)
+		} else if len(l.Keys) > 0 {
+			text = fmt.Sprintf(lokyn.L("The project now links %s to these keys: %s."), l.Var, fmt.Sprintf("%q", l.Keys))
+		}
+		return text + " " + lokyn.L("Your own decision took its place. Look at the expression and decide again.")
 	case l.Ignored:
 		return fmt.Sprintf(lokyn.L("The decision to ignore %s"), l.Var)
 	case len(l.Keys) > 0:

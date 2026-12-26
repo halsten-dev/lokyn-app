@@ -280,8 +280,13 @@ func TestDraftOfARenameAfterADecision(t *testing.T) {
 		if !w.Undo() || !w.Undo() {
 			t.Fatal("nothing to undo")
 		}
+		requireTexts(t, w, corrected, "en=T fr=")
+		requireLink(t, w, "x", engine.VariableReview, "a") // Settled only when everything is there.
+		if !w.Undo() {
+			t.Fatal("nothing to undo")
+		}
 		requireTexts(t, w, typo, "en=T fr=")
-		requireLink(t, w, "x", engine.VariableLinked, "a")
+		requireLink(t, w, "x", engine.VariableReview, "a")
 		if !w.Undo() {
 			t.Fatal("nothing to undo")
 		}
@@ -290,7 +295,7 @@ func TestDraftOfARenameAfterADecision(t *testing.T) {
 		if w.Undo() {
 			t.Error("there is another step")
 		}
-		for range 3 {
+		for range 4 {
 			must(t, w.Redo())
 		}
 		requireLink(t, w, "x", engine.VariableLinked, "a")
@@ -355,7 +360,7 @@ func TestDraftOfARenameAfterADecision(t *testing.T) {
 		w = openDraft(t, root, filepath.Dir(w.draft.path))
 		requireError(t, w.RestoreDraft(), ErrDraftIncomplete)
 		requireLeftOut(t, w, "link of", "x", corrected)
-		requireLink(t, w, "x", engine.VariableLinked, "a")
+		requireLink(t, w, "x", engine.VariableReview, "a")
 	})
 	// An unreleased version compared the links after the renames.
 	t.Run("draft of before", func(t *testing.T) {
@@ -368,8 +373,10 @@ func TestDraftOfARenameAfterADecision(t *testing.T) {
 		old := bytes.Replace(content, []byte(`"Loaded":{"Keys":["`+typo+`"]`), []byte(`"Loaded":{"Keys":["`+corrected+`"]`), 1)
 		must(t, os.WriteFile(path, old, 0o600))
 		w = openDraft(t, w.project.LocationPath, filepath.Dir(path))
-		must(t, w.RestoreDraft())
-		requireLink(t, w, "x", engine.VariableLinked, "a")
+		// It looks as if the project had changed the link.
+		requireError(t, w.RestoreDraft(), ErrDraftIncomplete)
+		requireLeftOut(t, w, "x", "project", typo)
+		requireLink(t, w, "x", engine.VariableReview, "a")
 		requireTexts(t, w, corrected, "en=T fr=")
 	})
 }

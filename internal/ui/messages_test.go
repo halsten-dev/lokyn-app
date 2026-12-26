@@ -75,7 +75,9 @@ func TestLeftOutText(t *testing.T) {
 	for want, l := range map[string]workspace.LeftOut{
 		`en: "Text"`: {Key: "b", Texts: []engine.Translation{{Lang: "en", OneValue: "Text"}}},
 		`"b"`:        {Key: "b"}, "x@1": {Var: "x@1"},
-		`x@1 to these keys: ["a" "b"]`: {Var: "x@1", Keys: engine.Keys{"a", "b"}}, "ignore x@1": {Var: "x@1", Keys: engine.Keys{"a"}, Ignored: true},
+		"now ignores x@1": {Var: "x@1", OfProject: true, Ignored: true}, "has reset x@1": {Var: "x@1", OfProject: true},
+		`now links x@1 to these keys: ["a"]. Your own decision took its place`: {Var: "x@1", OfProject: true, Keys: engine.Keys{"a"}},
+		`x@1 to these keys: ["a" "b"]`:                                         {Var: "x@1", Keys: engine.Keys{"a", "b"}}, "ignore x@1": {Var: "x@1", Keys: engine.Keys{"a"}, Ignored: true},
 		`"a" to "b"`: {Key: "b", RenamedFrom: &from},
 		`fr: "Un" / "Autres" / few: "Peu"`: {Key: "b", RenamedFrom: &from, Texts: []engine.Translation{
 			{Lang: "fr", IsPlural: true, OneValue: "Un", OtherValue: "Autres", Extra: map[string]string{"few": "Peu"}}}},
