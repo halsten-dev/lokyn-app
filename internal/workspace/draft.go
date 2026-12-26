@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -45,8 +46,8 @@ type draftFile struct {
 	edits
 	// Carried holds the texts that the edits were made on but no file holds.
 	Carried engine.KeyLangMap `json:",omitempty"`
-	// Leftover is what could not be restored from the draft before.
-	Leftover edits
+	// LeftOut is what could not be restored from the drafts before.
+	LeftOut []LeftOut `json:",omitempty"`
 }
 
 // DraftInfo describes the draft of an earlier session.
@@ -75,20 +76,20 @@ type draftKeeper struct {
 	synced   version // What the file is up to date with.
 	// discarded is the state whose draft the user discarded, until the next edit.
 	discarded *state
-	// leftover is what RestoreDraft could not apply. It stays in the draft until the
-	// user exports or drops the edits.
-	leftover *edits
+	// leftOut is what RestoreDraft could not apply, now or before. It stays in the
+	// draft until the user exports or drops the edits. Nil if there is nothing.
+	leftOut *[]LeftOut
 }
 
 // version identifies the content of a draft.
 type version struct {
 	current, saved, base *state
 	links                *links // Scans replace them inside the state.
-	leftover             *edits
+	leftOut              *[]LeftOut
 }
 
 func (w *Workspace) version() version {
-	return version{w.current, w.saved, w.base, w.current.links, w.draft.leftover}
+	return version{w.current, w.saved, w.base, w.current.links, w.draft.leftOut}
 }
 
 func (d *draftKeeper) stopTimer() {
@@ -200,8 +201,8 @@ func (w *Workspace) fileHashes(stamps engine.Stamps) map[string]string {
 // unexported edits that can be undone. Only what the draft touched is replaced. A
 // removal stays out if the key is needed or its texts have changed since, or while
 // removal is locked. Then the error is ErrDraftIncomplete and names what was left out,
-// while the rest is restored; that part stays in the draft until the edits are exported,
-// reloaded or discarded, and is tried again when the draft is next restored.
+// while the rest is restored. LeftOut has those parts until the edits are exported,
+// reloaded or discarded, also after another crash: then this error comes again.
 //
 // With any other error nothing changes: ErrNoDraft if there is none, ErrUnexported if
 // there are other edits, and ErrTranslating while a translation runs.
@@ -225,16 +226,35 @@ func (w *Workspace) RestoreDraft() error {
 			}
 		}
 		w.carry(pending.Carried)
-		left := w.apply(pending.edits.with(pending.Leftover))
+		left := slices.Clone(pending.LeftOut)
+		for _, l := range w.apply(pending.edits) {
+			if !slices.ContainsFunc(left, func(other LeftOut) bool { return reflect.DeepEqual(l, other) }) {
+				left = append(left, l)
+			}
+		}
 		// The file stays until the next one replaces it, or removes it if every edit
 		// is in the files already.
 		w.draft.pending, w.draft.synced = nil, version{}
-		if left.empty() {
+		if len(left) == 0 {
 			return true, nil
 		}
-		w.draft.leftover = &left
-		return true, fmt.Errorf("%w: %s; the rest is restored. Look at these yourself", ErrDraftIncomplete, left.names())
+		w.draft.leftOut = &left
+		names := make([]string, len(left))
+		for i, l := range left {
+			names[i] = l.String()
+		}
+		return true, fmt.Errorf("%w: %s; the rest is restored. Look at these yourself", ErrDraftIncomplete, strings.Join(names, "; "))
 	})
+}
+
+// LeftOut returns the parts of restored drafts that could not be applied.
+func (w *Workspace) LeftOut() []LeftOut {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.draft.leftOut == nil {
+		return nil
+	}
+	return slices.Clone(*w.draft.leftOut)
 }
 
 // carry brings back the texts that came along to a folder without files, for the
@@ -286,7 +306,7 @@ func (w *Workspace) DiscardDraft() error {
 			return nil
 		}
 		d.stopTimer()
-		d.leftover = nil
+		d.leftOut = nil
 		discarded := w.version()
 		w.mu.Unlock()
 
@@ -363,10 +383,10 @@ func (w *Workspace) syncDraft(background bool) (changed bool, err error) {
 	if now.base != now.saved {
 		draft.Carried = carriedTexts(&saved, &base, langs)
 	}
-	if now.leftover != nil {
-		draft.Leftover = *now.leftover
+	if now.leftOut != nil {
+		draft.LeftOut = *now.leftOut
 	}
-	nothing := draft.edits.empty() && len(draft.Carried) == 0 && draft.Leftover.empty()
+	nothing := draft.edits.empty() && len(draft.Carried) == 0 && len(draft.LeftOut) == 0
 	switch {
 	case pending && nothing:
 	case pending:

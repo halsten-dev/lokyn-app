@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/halsten-dev/lokyn-app/engine"
 )
@@ -126,24 +125,33 @@ func diff(base, next *state, langs []engine.Lang, used map[engine.Key]*usage) ed
 	return e
 }
 
-func (e edits) with(other edits) edits {
-	return edits{slices.Concat(e.Keys, other.Keys), slices.Concat(e.Links, other.Links)}
+// LeftOut is an edit of a draft that could not be restored: a rename if RenamedFrom is
+// set, else the removal of the decision about Var if that is set, else the removal of
+// Key. It is only information and never applied again, since newer edits may follow.
+type LeftOut struct {
+	Key         engine.Key  `json:",omitempty"`
+	RenamedFrom *engine.Key `json:",omitempty"`
+	Var         engine.Var  `json:",omitempty"`
+	// Texts holds those that the rename moved to Key but that had no place there, as
+	// the file has others.
+	Texts []engine.Translation `json:",omitempty"`
 }
 
-// names lists the keys and expressions for a message.
-func (e edits) names() string {
-	var names []string
-	for _, edit := range e.Keys {
-		name := fmt.Sprintf("key %q", edit.Key)
-		if edit.RenamedFrom != nil {
-			name = fmt.Sprintf("rename of %q to %q", *edit.RenamedFrom, edit.Key)
+func (l LeftOut) String() string {
+	switch {
+	case l.RenamedFrom != nil:
+		text := fmt.Sprintf("rename of %q to %q", *l.RenamedFrom, l.Key)
+		for _, t := range l.Texts {
+			text += fmt.Sprintf(", %s text %q", t.Lang, t.OneValue)
+			if t.IsPlural {
+				text += fmt.Sprintf(" / %q", t.OtherValue)
+			}
 		}
-		names = append(names, name)
+		return text
+	case l.Var != "":
+		return fmt.Sprintf("removal of the link of %s", l.Var)
 	}
-	for _, edit := range e.Links {
-		names = append(names, "link of "+string(edit.Var))
-	}
-	return strings.Join(names, ", ")
+	return fmt.Sprintf("removal of key %q", l.Key)
 }
 
 func (e edits) empty() bool { return len(e.Keys) == 0 && len(e.Links) == 0 }
@@ -166,9 +174,9 @@ func (s *state) renameSince(base *state, key engine.Key) (engine.Key, bool) {
 // are renames or removals, whose rules apply again when they are repeated. A rename
 // or removal that those rules forbid by now is left out, but no text is. The result
 // has what was left out.
-func (w *Workspace) apply(e edits) (left edits) {
+func (w *Workspace) apply(e edits) (left []LeftOut) {
 	langs := w.project.ManagedLanguages
-	alone := make(map[engine.Key]bool) // Keys whose rename was left out.
+	alone := make(map[engine.Key]bool) // Keys whose rename was left out, and whether the old one is there.
 	for _, edit := range e.Keys {
 		if edit.RenamedFrom == nil {
 			continue
@@ -177,18 +185,29 @@ func (w *Workspace) apply(e edits) (left edits) {
 		if row, _, ok := w.row(pair.old); ok && w.canRenameFrom(row) && !w.current.keys[pair.new].hasTextOtherThan(string(pair.new)) {
 			w.commitRename(w.current.renamed(pair, langs), pair)
 		} else {
-			alone[edit.Key] = true
-			if ok { // Else the old key is gone anyway.
-				left.Keys = append(left.Keys, edit)
-			}
+			alone[edit.Key] = ok
 		}
 	}
 
 	next := &state{keys: maps.Clone(w.current.keys)}
-	next.links, left.Links = w.current.links.with(e.Links)
+	next.links, left = w.current.links.with(e.Links)
 	for _, edit := range e.Keys {
-		if !edit.Removed {
-			next.keys[edit.Key] = edit.applyTo(next.keys[edit.Key], alone[edit.Key])
+		if edit.Removed {
+			continue
+		}
+		oldIsThere, isAlone := alone[edit.Key]
+		next.keys[edit.Key] = edit.applyTo(next.keys[edit.Key], isAlone)
+		if !isAlone {
+			continue
+		}
+		out := LeftOut{Key: edit.Key, RenamedFrom: edit.RenamedFrom}
+		for _, t := range edit.Texts {
+			if t.Text != nil && hasText(*t.Text) && !sameText(t.Text, next.keys[edit.Key].textIn(t.Lang)) {
+				out.Texts = append(out.Texts, *t.Text)
+			}
+		}
+		if oldIsThere || len(out.Texts) > 0 {
+			left = append(left, out)
 		}
 	}
 	if len(w.found.Broken) == 0 {
@@ -209,7 +228,7 @@ func (w *Workspace) apply(e edits) (left edits) {
 			delete(next.keys, edit.Key)
 			removed = append(removed, edit.Key)
 		} else {
-			left.Keys = append(left.Keys, edit)
+			left = append(left, LeftOut{Key: edit.Key})
 		}
 	}
 	if len(removed) > 0 {
@@ -247,6 +266,9 @@ func (k keyEdit) applyTo(e *entry, alone bool) *entry {
 				merged = &filled
 			}
 		}
+		if t.Text != nil && !hasText(*t.Text) && (merged == nil || !hasText(*merged)) {
+			merged = t.Text // Emptied, but with the type that the user gave it.
+		}
 		if merged != nil {
 			next.texts[t.Lang] = *merged
 		}
@@ -265,7 +287,7 @@ func (k keyEdit) sameAsLoaded(e *entry, langs []engine.Lang) bool {
 
 // with returns l with the edits. A decision that was removed stays if it is not the
 // one from before, and is returned as well.
-func (l *links) with(all []linkEdit) (next *links, left []linkEdit) {
+func (l *links) with(all []linkEdit) (next *links, left []LeftOut) {
 	if len(all) == 0 {
 		return l, nil
 	}
@@ -273,7 +295,7 @@ func (l *links) with(all []linkEdit) (next *links, left []linkEdit) {
 	for _, edit := range all {
 		if edit.Link == nil && !sameLink(edit.Loaded, l.decision(edit.Var)) {
 			if l.has(edit.Var) {
-				left = append(left, edit)
+				left = append(left, LeftOut{Var: edit.Var})
 			}
 			continue
 		}

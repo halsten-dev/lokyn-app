@@ -186,6 +186,13 @@ func TestDraftOfARename(t *testing.T) {
 		must(t, again.RestoreDraft())
 		requireTexts(t, again, corrected, "en=mine fr=out")
 	})
+	t.Run("old text removed", func(t *testing.T) {
+		w, root := setup(t)
+		write(t, root, files{"tr/fr.json": "{}"})
+		again := crash(t, w)
+		must(t, again.RestoreDraft())
+		requireTexts(t, again, corrected, "en=mine fr=")
+	})
 	t.Run("old key gone", func(t *testing.T) {
 		w, root := setup(t)
 		write(t, root, files{"tr/en.json": "{}", "tr/fr.json": "{}"})
@@ -504,12 +511,91 @@ func TestDraftThatOnlyPartlyFits(t *testing.T) {
 	requireError(t, again.RestoreDraft(), ErrDraftIncomplete)
 	requireDraft(t, again, true)
 
+	// They are only told, not tried again.
 	write(t, root, files{"a.go": source(calls("a", corrected))})
 	again = crash(t, again)
 	requireError(t, again.RestoreDraft(), ErrDraftIncomplete)
-	if _, ok := again.Key("gone"); ok {
-		t.Error("a removal that is possible again was not applied")
+	requireKeys(t, again, FilterUnused, "changed gone "+typo)
+	if n := len(again.LeftOut()); n != 4 {
+		t.Errorf("%d parts left out, want 4", n)
 	}
 	must(t, again.Export(false))
 	requireDraft(t, again, false)
+	if len(again.LeftOut()) > 0 {
+		t.Error("still told after the export")
+	}
+}
+
+// A rename that was left out must not bring back the texts from then.
+func TestLeftOutRenameAndNewerEdits(t *testing.T) {
+	setup := func(t *testing.T) (*Workspace, string) {
+		root := newProject(t, files{"a.go": source(calls(corrected)), "tr/en.json": `{"` + typo + `": "T"}`, "tr/fr.json": `{"` + typo + `": "Fait"}`})
+		w := openDraft(t, root, t.TempDir())
+		must(t, w.ConfirmRename(typo, corrected))
+		must(t, w.SetText(corrected, "en", FormOne, "mine1"))
+		flush(t, w)
+		write(t, root, files{"tr/fr.json": `{"` + typo + `": "Fait", "` + corrected + `": "out"}`})
+		again := crash(t, w)
+		err := again.RestoreDraft()
+		requireError(t, err, ErrDraftIncomplete)
+		requireTexts(t, again, corrected, "en=mine1 fr=out")
+		// The text that had no place can still be read.
+		if left := again.LeftOut(); len(left) != 1 || len(left[0].Texts) != 1 || left[0].Texts[0].OneValue != "Fait" ||
+			!strings.Contains(err.Error(), "Fait") {
+			t.Errorf("left out %+v, error %v", left, err)
+		}
+		return again, root
+	}
+	for name, text := range map[string]string{"new text": "mine2", "emptied": ""} {
+		t.Run(name, func(t *testing.T) {
+			w, root := setup(t)
+			must(t, w.SetText(corrected, "en", FormOne, text))
+			for range 3 {
+				w = crash(t, w)
+				requireError(t, w.RestoreDraft(), ErrDraftIncomplete)
+				requireTexts(t, w, corrected, "en="+text+" fr=out")
+			}
+			must(t, w.Export(false))
+			requireTexts(t, open(t, root), corrected, "en="+text+" fr=out")
+		})
+	}
+	t.Run("old key gone", func(t *testing.T) {
+		w, root := setup(t)
+		must(t, w.SetText(corrected, "en", FormOne, "mine2"))
+		must(t, w.RemoveUnused([]engine.Key{typo}))
+		flush(t, w)
+		write(t, root, files{"tr/en.json": "{}", "tr/fr.json": `{"` + corrected + `": "out"}`})
+		w = crash(t, w)
+		requireError(t, w.RestoreDraft(), ErrDraftIncomplete)
+		requireTexts(t, w, corrected, "en=mine2 fr=out")
+	})
+	t.Run("old key gone at once", func(t *testing.T) {
+		root := newProject(t, files{"a.go": source(calls(corrected)), "tr/fr.json": `{"` + typo + `": "Fait"}`})
+		w := openDraft(t, root, t.TempDir())
+		must(t, w.ConfirmRename(typo, corrected))
+		flush(t, w)
+		write(t, root, files{"tr/fr.json": `{"` + corrected + `": "out"}`})
+		w = crash(t, w)
+		// Otherwise "Fait" would be nowhere any more.
+		if err := w.RestoreDraft(); !errors.Is(err, ErrDraftIncomplete) || !strings.Contains(err.Error(), "Fait") {
+			t.Errorf("error = %v", err)
+		}
+		requireTexts(t, w, corrected, "en= fr=out")
+	})
+	t.Run("another rename", func(t *testing.T) {
+		w, root := setup(t)
+		must(t, w.SetText(corrected, "en", FormOne, "mine2"))
+		const next = "Successfully exported!"
+		flush(t, w)
+		write(t, root, files{"a.go": source(calls(next))})
+		rescan(t, w)
+		must(t, w.RemoveUnused([]engine.Key{typo}))
+		must(t, w.ConfirmRename(corrected, next))
+		w = crash(t, w)
+		requireError(t, w.RestoreDraft(), ErrDraftIncomplete)
+		requireTexts(t, w, next, "en=mine2 fr=out")
+		if _, ok := w.Key(corrected); ok {
+			t.Error("the key that was renamed is back")
+		}
+	})
 }

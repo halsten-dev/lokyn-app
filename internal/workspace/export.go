@@ -133,7 +133,7 @@ func (w *Workspace) Export(overwrite bool) error {
 		w.mu.Lock()
 		w.saved, w.base, w.typing = exported, exported, nil
 		w.stamps, w.present, w.index = stamps, project.ManagedLanguages, nil
-		w.draft.leftover = nil
+		w.draft.leftOut = nil
 		w.onDisk = make(map[engine.Key]bool)
 		for key, e := range exported.keys {
 			if e.hasText() {

@@ -477,6 +477,12 @@ func TestMergeText(t *testing.T) {
 		"type changed outside":    {one("a"), one("m"), both("t", "u"), both("m", "u")},
 		"plural edited, singular": {both("a", "b"), both("a", "m"), one("t"), both("t", "m")},
 		"emptied before":          {both("", ""), one("m"), both("t", "u"), both("m", "u")},
+		"other forms": {
+			&engine.Translation{OneValue: "a", OtherValue: "b", IsPlural: true, Extra: map[string]string{"few": "f"}},
+			both("a", "b"),
+			&engine.Translation{OneValue: "t", OtherValue: "b", IsPlural: true, Extra: map[string]string{"few": "f"}},
+			both("t", "b"),
+		},
 	} {
 		if got := mergeText(tc.base, tc.mine, tc.theirs); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %+v, want %+v", name, got, tc.want)

@@ -27,7 +27,7 @@ func (w *Workspace) Reload() error {
 			return false, ErrTranslating
 		}
 		w.readopt(files)
-		w.draft.leftover = nil
+		w.draft.leftOut = nil
 		w.mu.Unlock()
 		_, _ = w.syncDraft(false) // DraftError tells if this fails.
 		return true, nil

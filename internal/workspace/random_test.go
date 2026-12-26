@@ -223,3 +223,69 @@ func TestRandomEditsAndFiles(t *testing.T) {
 		})
 	}
 }
+
+// Crashes in a row, with edits of every kind in between, bring back what was there. Reset
+// is left out: it locks removals again, so a draft reports the earlier ones instead.
+func TestRandomCrashes(t *testing.T) {
+	for seed := range uint64(randomSeeds) {
+		r := rand.New(rand.NewPCG(seed, 0))
+		root := newProject(t, files{"a.go": source(calls("a", corrected), `lokyn.P("p", 2)`, `lokyn.L(x)`),
+			"tr/en.json": `{"a": "A", "` + typo + `": "T", "old": {"One": "1", "Few": "2", "Other": "3"}}`, "tr/fr.json": `{"p": "P"}`})
+		w := openDraft(t, root, t.TempDir())
+		x := expression(t, w, "x").Var
+		var log []string
+		for i := range 40 {
+			rows := w.Keys(FilterAll, "")
+			key := rows[r.IntN(len(rows))].Key
+			action := []string{"text", "text", "empty", "plural", "singular", "create", "remove", "rename", "link", "ignore", "undo", "redo", "crash", "crash"}[r.IntN(14)]
+			log = append(log, fmt.Sprintf("%s %q", action, key))
+			// Those that are refused change nothing, which is as good.
+			switch action {
+			case "text":
+				_ = w.SetText(key, "fr", Form(r.IntN(2)), fmt.Sprint("t", i))
+			case "empty":
+				_ = w.SetText(key, "en", FormOne, "")
+			case "plural", "singular":
+				_ = w.SetPlural(key, action == "plural")
+			case "create":
+				_ = w.CreateKey(engine.Key(fmt.Sprint("made", i%3)), i%2 == 0)
+			case "remove":
+				_ = w.RemoveUnused([]engine.Key{key})
+			case "rename":
+				_ = w.ConfirmRename(typo, corrected)
+			case "link":
+				_ = linkShown(w, x, engine.Keys{key})
+			case "ignore":
+				_ = ignoreShown(w, x)
+			case "undo":
+				w.Undo()
+			case "redo":
+				_ = w.Redo()
+			case "crash":
+				want := everything(w)
+				flush(t, w)
+				w = openDraft(t, root, filepath.Dir(w.draft.path))
+				if _, ok := w.Draft(); ok {
+					must(t, w.RestoreDraft())
+				}
+				if got := everything(w); got != want {
+					t.Fatalf("seed %d: restored\n%s\nwant\n%s\nafter %s", seed, got, want, strings.Join(log, ", "))
+				}
+			}
+		}
+	}
+}
+
+// everything describes the keys and expressions as the user sees them.
+func everything(w *Workspace) string {
+	var all strings.Builder
+	for _, row := range w.Keys(FilterAll, "") {
+		d, _ := w.Key(row.Key)
+		fmt.Fprintf(&all, "%+v %+v\n", d.KeyRow, d.Translations)
+	}
+	for _, row := range w.Expressions("") {
+		d, _ := w.Expression(row.Var)
+		fmt.Fprintf(&all, "%s %s %q\n", row.Expression, row.Status, d.Keys)
+	}
+	return all.String()
+}
