@@ -1,0 +1,192 @@
+package engine
+
+import (
+	"slices"
+	"testing"
+)
+
+// contextOf returns the context of the only use of the expression x.
+func contextOf(t *testing.T, name, source string) []string {
+	t.Helper()
+	result := scanSources(t, map[string]string{name: source})
+	var uses []Location
+	for _, variable := range result.Vars {
+		if variable.Expression == "x" {
+			uses = append(uses, variable.Uses...)
+		}
+	}
+	if len(uses) != 1 {
+		t.Fatalf("uses of x = %+v in:\n%s", uses, source)
+	}
+	return uses[0].Context
+}
+
+func requireContext(t *testing.T, name, source string, want ...string) {
+	t.Helper()
+	if got := contextOf(t, name, source); !slices.Equal(got, want) {
+		t.Errorf("context = %q, want %q in:\n%s", got, want, source)
+	}
+}
+
+func requireSameContext(t *testing.T, name string, sources ...string) {
+	t.Helper()
+	first := contextOf(t, name, sources[0])
+	for _, source := range sources[1:] {
+		if got := contextOf(t, name, source); !slices.Equal(got, first) {
+			t.Errorf("context = %q, want %q in:\n%s", got, first, source)
+		}
+	}
+}
+
+func TestGoContext(t *testing.T) {
+	const use = "lokyn.L(x)"
+	for _, tc := range []struct {
+		source string
+		want   []string
+	}{
+		{"var x string\nvar y = " + use, nil},
+		{"func f(x string) { " + use + " }", []string{"f"}},
+		{"func (t *T) Render(x string) { " + use + " }", []string{"(*T).Render"}},
+		{"func (T) Render(x string) { " + use + " }", []string{"T.Render"}},
+		{"func (t *T[K]) Render(x string) { " + use + " }", []string{"(*T[K]).Render"}},
+		{"func f() { for _, x := range a { " + use + " } }", []string{"f", "for _, x := range a"}},
+		{"func f() { for i := 0; i < n; i++ { " + use + " } }", []string{"f", "for i := 0; i < n; i++"}},
+		{"func f() { for { " + use + " } }", []string{"f", "for"}},
+		{"func f() { if ok { " + use + " } }", []string{"f", "if ok"}},
+		{"func f() { if v := g(); v { " + use + " } }", []string{"f", "if v := g(); v"}},
+		{"func f() { if ok { } else { " + use + " } }", []string{"f", "else of if ok"}},
+		{"func f() { if ok { } else if no { " + use + " } }", []string{"f", "else of if ok", "if no"}},
+		{"func f() { if ok { } else if no { } else { " + use + " } }", []string{"f", "else of if ok", "else of if no"}},
+		{"func f() { if x := a[0]; " + use + " != \"\" { } }", []string{"f", "if x := a[0]; lokyn.L(x) != \"\""}},
+		{"func f() { switch v { case \"x\", \"y\": " + use + " } }", []string{"f", "switch v", `case "x", "y"`}},
+		{"func f() { switch v { default: " + use + " } }", []string{"f", "switch v", "default"}},
+		{"func f() { switch v := v.(type) { case int: " + use + " } }", []string{"f", "switch v := v.(type)", "case int"}},
+		{"func f() { select { case x := <-c: " + use + " } }", []string{"f", "select", "case x := <-c"}},
+		{"func f() { go func() { " + use + " }() }", []string{"f", "func literal"}},
+		{"func f() { { " + use + " } }", []string{"f", "block"}},
+		{"func f() { for range []T{} { " + use + " } }", []string{"f", "for range []T{}"}},
+	} {
+		requireContext(t, "a.go", goHeader+tc.source+"\n", tc.want...)
+	}
+}
+
+func TestGoContextIsStable(t *testing.T) {
+	requireSameContext(t, "a.go",
+		goHeader+"func f() { for _, x := range pick(a, func(v int) bool { return true }, []int{1, 2}) { if a && b { lokyn.L(x) } } }\n",
+		goHeader+`
+// A comment.
+func f() {
+	other()
+	for _, x := range pick( // why
+		a,
+		func(v int) bool {
+			log(v)
+			return false
+		},
+		[]int{
+			1,
+			2,
+		},
+	) {
+		before()
+		if a &&
+			b {
+			/* here */
+			lokyn.L(x)
+			after()
+		}
+	}
+}
+`)
+}
+
+func TestTSContext(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		want   []string
+	}{
+		{"t(x);", nil},
+		{"const y = 1; function f(x: string): string { return t(x); }", []string{"function f(x: string): string"}},
+		{"function f() { for (const x of a) { t(x) } }", []string{"function f()", "for (const x of a)"}},
+		{"if (ok) { a(); } else { t(x); }", []string{"else"}},
+		{"if (ok) { t(x); } else { a(); }", []string{"if (ok)"}},
+		{"if (ok) { a(); } else if (no) { t(x); }", []string{"else if (no)"}},
+		{"switch (v) { case \"a\": { t(x); } }", []string{"switch (v)", "case \"a\":"}},
+		{"a.forEach((x) => { t(x); });", []string{"a.forEach((x) =>"}},
+		{"b(); { t(x); }", []string{""}},
+		{"const y = a.map((x) => t(x));", []string{"const y = a.map((x) =>"}},
+		{"a.map((x) => x); t(x);", nil},
+		// Braces and semicolons that are not code.
+		{"if (a === \"};{\") { t(x); }", []string{"if (a === \"};{\")"}},
+		{"if (a === `};{${b}};{`) { t(x); }", []string{"if (a === `};{${b}};{`)"}},
+		{"if (/[{};]/.test(a)) { t(x); }", []string{"if (/[{};]/.test(a))"}},
+		{"if (a /* ;{ */) { // }\n t(x); }", []string{"if (a)"}},
+		// Braces and semicolons inside a header do not start it over.
+		{"function Row({ id }: Props) { t(x); }", []string{"function Row({id}: Props)"}},
+		{"function f(): { a: string } { t(x); }", []string{"function f(): {a: string}"}},
+		{"const s = `${a.map((x) => { return t(x); })}`;", []string{"const s = `${a.map((x) =>"}},
+	} {
+		requireContext(t, "a.ts", tc.source, tc.want...)
+	}
+	requireContext(t, "a.tsx", "const v = <p>it's }; {t(x)}</p>;", "const v = <p>")
+	requireContext(t, "a.tsx", "const v = <For each={a}>{(x) => <li>{t(x)}</li>}</For>;", "const v = <For each={a}>", "(x) => <li>")
+}
+
+func TestTSContextTellsBlocksApart(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"for (const x of a) { t(x); }", "for (const x of b) { t(x); }"},
+		{"for (let i = 0; i < a.length; i++) { t(x); }", "for (let i = 0; i < b.length; i++) { t(x); }"},
+		{"for (const x of get({ k: a })) { t(x); }", "for (const x of get({ k: b })) { t(x); }"},
+		{"a.forEach((x) => { t(x); });", "b.forEach((x) => { t(x); });"},
+		{"const v = <ul>{a.map((x) => t(x))}</ul>;", "const v = <ul>{b.map((x) => t(x))}</ul>;"},
+		{"const v = <ul>{a.map((x) => <li>{t(x)}</li>)}</ul>;", "const v = <ul>{b.map((x) => <li>{t(x)}</li>)}</ul>;"},
+		{"const v = <For each={a}>{(x) => <li>{t(x)}</li>}</For>;", "const v = <For each={b}>{(x) => <li>{t(x)}</li>}</For>;"},
+		{"const v = <Show when={a}><p>{t(x)}</p></Show>;", "const v = <Show when={b}><p>{t(x)}</p></Show>;"},
+	} {
+		if a, b := contextOf(t, "a.tsx", pair[0]), contextOf(t, "a.tsx", pair[1]); slices.Equal(a, b) {
+			t.Errorf("same context %q for:\n%s\n%s", a, pair[0], pair[1])
+		}
+	}
+}
+
+func TestTSContextIsStable(t *testing.T) {
+	// Formatting, comments and statements of the enclosing bodies.
+	requireSameContext(t, "a.ts",
+		"function f(a: string, b: string) { if (a === 'q' && !b) { t(x); } }",
+		"\n\nfunction f(\n  a: string, // first\n  b: string,\n)\n{\n  g({ a: 1 });\n  if(a===\"q\"&&! b){\n    /* { */ h();\n    t(x);\n  }\n}\n")
+	// Without semicolons, statements still end at the line's end.
+	requireSameContext(t, "a.ts",
+		"function f() {\n  if (a) {\n    t(x)\n  }\n}\n",
+		"const z = { a: 1 }\nfunction f() {\n  const b = g()\n  const c = [1]\n  const d = 'e'\n  if (a) {\n    const h = b\n    t(x)\n  }\n}\n")
+	// A line break inside a statement does not end it.
+	requireSameContext(t, "a.ts",
+		"class A extends B implements C { f() { if (a) return g(() => { t(x); }); } }",
+		"class A\n  extends B\n  implements C {\n  f() {\n    if (a)\n      return g(() => {\n        t(x);\n      });\n  }\n}\n")
+	// Neighbouring callbacks' bodies, table rows and object members.
+	requireSameContext(t, "a.ts",
+		"p.then(() => { a(); }).then((x) => { t(x); });",
+		"p.then(() => { b(); if (c) { d(); } }).then((x) => { t(x); });")
+	requireSameContext(t, "a.ts",
+		"const rows = [{ label: 1 }, { label: t(x) }];",
+		"const rows = [{ label: 2, more: { a: 1 } }, { label: 3 }, { label: t(x) }];")
+	requireSameContext(t, "a.ts",
+		"const o = { a: 1, c: { d: t(x) } };",
+		"const o = { a: 2, b: { e: 1 }, f() { g(); }, c: { d: t(x) } };")
+	// JSX text, siblings and tag formatting.
+	requireSameContext(t, "a.tsx",
+		"const v = <ul class=\"l\" id={i}>One {t(x)}</ul>;",
+		"const v = <ul\n  class='l'\n  id={i}\n>\n  Two; <b>{y}</b> {z} <Icon name={n} />\n  {/* { */}\n  {t(x)}\n</ul>;")
+}
+
+// Source is scanned while it is being edited, so any cut can appear.
+func TestTSScanSurvivesIncompleteSource(t *testing.T) {
+	const source = "const v = [{ a: `x${f({ b: [1, (2)] })}` }, <For each={a}>{(x) => <li id=\"i\">{t(x)}</li>}</For>];\n" +
+		"if (a) { for (;;) { g(() => { t('k'); }, /}/); } }\n"
+	for i := range source {
+		for _, broken := range []string{source[:i], source[i:], source[:i] + source[min(i+1, len(source)):], source[i:] + source[:i]} {
+			var keys DiscoveredKeys
+			var vars DiscoveredVars
+			discoverTypeScript(&keys, &vars, "a.tsx", []byte(broken))
+		}
+	}
+}

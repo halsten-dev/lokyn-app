@@ -31,8 +31,10 @@ const (
 // scanFrame is an open construct; depth is the brace depth at which the "}"
 // closing a code frame returns to its enclosing frame.
 type scanFrame struct {
-	mode  scanMode
-	depth int
+	mode     scanMode
+	depth    int
+	text     int // Where a JSX element starts in the headers' text.
+	brackets int // The headers' open brackets before a template's "${".
 }
 
 // typeScriptFile scans one file. It is a lexical scan rather than a parse: the
@@ -51,9 +53,13 @@ type typeScriptFile struct {
 	prev   byte   // Last significant code byte; tells an operand from an operator.
 	word   []byte // The identifier just read, if prev ends it.
 
-	// line is the line at lineOffset; calls arrive in source order, so lines
-	// are counted incrementally and the scan stays linear.
+	headers headerTracker
+	read    int // Just past the first byte of the last token in the headers.
+
+	// line is the line at lineOffset and starts at lineStart; calls arrive in
+	// source order, so lines are counted incrementally and the scan stays linear.
 	line       int
+	lineStart  int
 	lineOffset int
 }
 
@@ -79,10 +85,17 @@ func (f *typeScriptFile) mode() scanMode {
 }
 
 func (f *typeScriptFile) push(mode scanMode) {
-	f.frames = append(f.frames, scanFrame{mode, f.depth})
+	f.frames = append(f.frames, scanFrame{mode: mode, depth: f.depth})
 	if mode == templateCode || mode == jsxCode {
 		f.prev, f.word = '{', nil
 	}
+}
+
+// pushElement enters the tag of a JSX element, in code or in another element.
+func (f *typeScriptFile) pushElement(inCode bool) {
+	text := f.headers.element(inCode)
+	f.push(jsxTag)
+	f.frames[len(f.frames)-1].text = text
 }
 
 func (f *typeScriptFile) pop() {
@@ -92,6 +105,7 @@ func (f *typeScriptFile) pop() {
 // endElement closes the innermost JSX element. Back in code, the whole element
 // was an operand, so a following '/' or '<' is an operator.
 func (f *typeScriptFile) endElement() {
+	f.headers.truncate(f.frames[len(f.frames)-1].text)
 	f.pop()
 	if mode := f.mode(); mode != jsxTag && mode != jsxChildren {
 		f.prev, f.word = ')', nil
@@ -114,39 +128,55 @@ func (f *typeScriptFile) codeToken(i int) int {
 		return end
 	}
 	c := src[i]
+	if !isSpace(c) {
+		if c == '@' || c == '#' || isIdentifierByte(c) {
+			f.lineBreak(i)
+		}
+		f.read = i + 1
+	}
 	if isIdentifierByte(c) {
 		end := identifierEnd(src, i)
-		next := end
 		plural, isKeyFunction := typeScriptKeyFunctions[string(src[i:end])]
 		if isKeyFunction && f.prev != '.' && string(f.word) != "function" {
-			next = f.call(end, plural)
+			f.call(end, plural)
 		}
+		f.headers.word(src[i:end])
 		f.word, f.prev = src[i:end], src[end-1]
-		return next
+		return end
 	}
 	next := i + 1
 	switch {
 	case c == '"' || c == '\'':
 		next = quotedEnd(src, i)
+		f.headers.literal(src[i:next])
 	case c == '`':
+		f.headers.templateStart()
 		return f.enterTemplateText(i + 1)
 	case c == '/' && f.operandExpected():
 		next = regexEnd(src, i)
+		f.headers.literal(src[i:next])
 	case c == '<' && f.jsx && f.operandExpected() && jsxTagStart(src, i+1):
-		f.push(jsxTag)
+		f.pushElement(true)
 		return i + 1
 	case c == '{':
+		f.headers.openCode(f.prev, f.word)
 		f.depth++
 	case c == '}':
 		if top := len(f.frames) - 1; top >= 0 && f.frames[top].depth == f.depth {
-			mode := f.frames[top].mode
+			frame := f.frames[top]
 			f.pop()
-			if mode == templateCode {
+			if frame.mode == templateCode {
+				f.headers.closeBrackets(frame.brackets)
+				f.headers.template(src[i:i+1], false)
 				return f.enterTemplateText(i + 1)
 			}
+			f.headers.close()
 			return i + 1
 		}
+		f.headers.close()
 		f.depth--
+	case !isSpace(c):
+		f.headers.punctuation(c, f.word)
 	}
 	if !isSpace(c) {
 		f.prev, f.word = c, nil
@@ -154,21 +184,37 @@ func (f *typeScriptFile) codeToken(i int) int {
 	return next
 }
 
+// lineBreak lets a line break before the token at i end the statement.
+func (f *typeScriptFile) lineBreak(i int) {
+	if bytes.IndexByte(f.src[f.read:i], '\n') >= 0 {
+		word := f.src[i:identifierEnd(f.src, i)]
+		f.headers.lineBreak(f.word, f.prev == '}' || !f.operandExpected(), word)
+	}
+}
+
 // tag reads inside a JSX tag, where attribute strings have no escapes.
 func (f *typeScriptFile) tag(i int) int {
 	switch c := f.src[i]; {
+	case isSpace(c):
 	case c == '{':
+		f.headers.open(jsxAttributeBrace)
 		f.push(jsxCode)
 	case c == '"' || c == '\'':
+		next := len(f.src)
 		if end := bytes.IndexByte(f.src[i+1:], c); end >= 0 {
-			return i + end + 2
+			next = i + end + 2
 		}
-		return len(f.src)
+		f.headers.tagToken(f.src[i:next], false)
+		return next
 	case c == '/' && i+1 < len(f.src) && f.src[i+1] == '>':
 		f.endElement()
 		return i + 2
 	case c == '>':
+		f.headers.tagToken(f.src[i:i+1], true)
 		f.frames[len(f.frames)-1].mode = jsxChildren
+	default:
+		f.headers.tagToken(f.src[i:i+1], f.read == i)
+		f.read = i + 1
 	}
 	return i + 1
 }
@@ -177,6 +223,7 @@ func (f *typeScriptFile) tag(i int) int {
 func (f *typeScriptFile) children(i int) int {
 	switch f.src[i] {
 	case '{':
+		f.headers.open(jsxChildBrace)
 		f.push(jsxCode)
 	case '<':
 		if i+1 < len(f.src) && f.src[i+1] == '/' {
@@ -186,7 +233,7 @@ func (f *typeScriptFile) children(i int) int {
 			}
 			return len(f.src)
 		}
-		f.push(jsxTag)
+		f.pushElement(false)
 	default:
 		if end := bytes.IndexAny(f.src[i:], "{<"); end >= 0 {
 			return i + end
@@ -219,44 +266,55 @@ func jsxTagStart(src []byte, i int) bool {
 // substitution, enters its code.
 func (f *typeScriptFile) enterTemplateText(i int) int {
 	end, open := templateText(f.src, i)
+	brackets := len(f.headers.brackets)
+	f.headers.template(f.src[i:end], open)
 	if open {
 		f.push(templateCode)
+		f.frames[len(f.frames)-1].brackets = brackets
 	} else {
 		f.prev, f.word = '`', nil
 	}
 	return end
 }
 
-// call records the call of a key function whose name ends at i. It returns
-// where scanning resumes: past a literal key, or at the arguments so that calls
-// nested in them are found too.
-func (f *typeScriptFile) call(i int, plural bool) int {
+// call records the call of a key function whose name ends at i. Scanning goes on
+// at the arguments, so that calls nested in them are found too.
+func (f *typeScriptFile) call(i int, plural bool) {
 	open := skipSpace(f.src, i)
 	if open >= len(f.src) || f.src[open] != '(' {
-		return i
+		return
 	}
 	argument := skipSpace(f.src, open+1)
-	if next, ok := f.literalKey(argument, plural); ok {
-		return next
+	if f.literalKey(argument, plural) {
+		return
 	}
 	expression := string(bytes.TrimSpace(f.src[argument:expressionEnd(f.src, argument)]))
 	if expression != "" {
-		f.line += bytes.Count(f.src[f.lineOffset:argument], []byte{'\n'})
-		f.lineOffset = argument
+		use := f.location(argument)
 		appendDiscoveredVar(f.vars, DiscoveredVar{
 			Var: Var(f.file + ":" + expression), Expression: expression,
-			File: f.file, Line: f.line, IsPlural: plural,
+			File: f.file, Line: use.Line, IsPlural: plural, Uses: []Location{use},
 		})
 	}
-	return i
+}
+
+// location describes the argument at i, which is past every earlier one.
+func (f *typeScriptFile) location(i int) Location {
+	skipped := f.src[f.lineOffset:i]
+	if last := bytes.LastIndexByte(skipped, '\n'); last >= 0 {
+		f.line += bytes.Count(skipped, []byte{'\n'})
+		f.lineStart = f.lineOffset + last + 1
+	}
+	f.lineOffset = i
+	return Location{File: f.file, Line: f.line, Column: i - f.lineStart + 1, Context: f.headers.context()}
 }
 
 // literalKey records a call whose first argument, starting at i, is a string or
 // an interpolation-free template and nothing else.
-func (f *typeScriptFile) literalKey(i int, plural bool) (next int, ok bool) {
+func (f *typeScriptFile) literalKey(i int, plural bool) bool {
 	src := f.src
 	if i >= len(src) {
-		return i, false
+		return false
 	}
 	var end int
 	switch src[i] {
@@ -265,19 +323,19 @@ func (f *typeScriptFile) literalKey(i int, plural bool) (next int, ok bool) {
 	case '`':
 		var open bool
 		if end, open = templateText(src, i+1); open {
-			return i, false
+			return false
 		}
 	default:
-		return i, false
+		return false
 	}
 	if end-1 <= i || src[end-1] != src[i] {
-		return i, false // Unterminated.
+		return false // Unterminated.
 	}
 	if after := skipSpace(src, end); after >= len(src) || (src[after] != ',' && src[after] != ')') {
-		return i, false
+		return false
 	}
-	appendDiscoveredKey(f.keys, unescapeTypeScript(src[i+1:end-1]), plural, nil)
-	return end, true
+	appendDiscoveredKey(f.keys, unescapeTypeScript(src[i+1:end-1]), plural, nil, f.location(i))
+	return true
 }
 
 // templateText scans template text from i to just past its closing backtick,

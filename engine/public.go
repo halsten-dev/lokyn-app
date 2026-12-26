@@ -31,15 +31,14 @@ func OpenProject(dir string) (Project, error) {
 	return project, nil
 }
 
-// DiscoverKeys is the function that allows to explore the current project root,
-// find every go files and analyse them to find all the Lokyn keys.
+// DiscoverKeys scans the folder path once. Unlike a Scanner, it reports the
+// first broken file as an error, along with what the other files contain.
 func DiscoverKeys(path string) (DiscoveredKeys, DiscoveredVars, error) {
-	var keys DiscoveredKeys
-	var vars DiscoveredVars
-
-	err := discoverDirectory(&keys, &vars, path)
-
-	return keys, vars, err
+	result, err := NewScanner(path).Scan()
+	if err == nil && len(result.Broken) > 0 {
+		err = result.Broken[0].Err
+	}
+	return result.Keys, result.Vars, err
 }
 
 // ProjectNew creates a project for the folder path and returns it. exportPath is

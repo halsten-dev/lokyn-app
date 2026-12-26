@@ -7,10 +7,8 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/format"
-	"go/parser"
 	"go/token"
 	"go/types"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,9 +16,6 @@ import (
 
 const maxWrapperDepth = 2
 const lokynImportPath = "github.com/halsten-dev/lokyn"
-
-// skippedDirectories hold dependencies and generated code, never translation calls.
-var skippedDirectories = map[string]bool{"node_modules": true, "dist": true, "bin": true, "bindings": true}
 
 type sourcePackage struct {
 	path  string
@@ -34,6 +29,7 @@ type sourceCall struct {
 	owner *types.Func
 	info  *types.Info
 	scope *types.Scope
+	block *goBlock
 }
 
 // sourceImporter resolves packages in the scanned tree. Other dependencies need
@@ -160,70 +156,44 @@ func sourcePackagePath(dir, name string) string {
 	}
 }
 
-func discoverDirectory(keys *DiscoveredKeys, vars *DiscoveredVars, directory string) error {
-	root, err := filepath.Abs(directory)
-	if err != nil {
-		return err
-	}
-	s := &sourceImporter{
+// goSource holds the parsed Go files of the tree at root, by package.
+type goSource struct {
+	*sourceImporter
+	root    string
+	ordered []*sourcePackage
+}
+
+func newGoSource(root string) *goSource {
+	return &goSource{root: root, sourceImporter: &sourceImporter{
 		fset: token.NewFileSet(), packages: make(map[string]*sourcePackage),
 		checking: make(map[string]bool), external: make(map[string]*types.Package),
+	}}
+}
+
+func (s *goSource) add(path string, file *ast.File) {
+	pkgPath := sourcePackagePath(filepath.Dir(path), file.Name.Name)
+	p := s.packages[pkgPath]
+	if p == nil {
+		p = &sourcePackage{path: pkgPath, info: &types.Info{
+			Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object),
+			Types: make(map[ast.Expr]types.TypeAndValue), Selections: make(map[*ast.SelectorExpr]*types.Selection),
+			Scopes: make(map[ast.Node]*types.Scope),
+		}}
+		s.packages[pkgPath] = p
+		s.ordered = append(s.ordered, p)
 	}
-	var ordered []*sourcePackage
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		skipped := strings.HasPrefix(entry.Name(), ".") || entry.IsDir() && skippedDirectories[entry.Name()]
-		if path != root && skipped {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		switch ext := filepath.Ext(path); {
-		case entry.IsDir():
-			return nil
-		case ext == ".ts" || ext == ".tsx":
-			src, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			discoverTypeScript(keys, vars, relativeSourcePath(root, path), src)
-			return nil
-		case ext != ".go":
-			return nil
-		}
-		file, err := parser.ParseFile(s.fset, path, nil, 0)
-		if err != nil {
-			return err
-		}
-		pkgPath := sourcePackagePath(filepath.Dir(path), file.Name.Name)
-		p := s.packages[pkgPath]
-		if p == nil {
-			p = &sourcePackage{path: pkgPath, info: &types.Info{
-				Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object),
-				Types: make(map[ast.Expr]types.TypeAndValue), Selections: make(map[*ast.SelectorExpr]*types.Selection),
-				Scopes: make(map[ast.Node]*types.Scope),
-			}}
-			s.packages[pkgPath] = p
-			ordered = append(ordered, p)
-		}
-		p.files = append(p.files, file)
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	for _, p := range ordered {
-		if _, err := s.Import(p.path); err != nil {
-			return err
-		}
+	p.files = append(p.files, file)
+}
+
+// discover adds the keys and expressions of all the files.
+func (s *goSource) discover(keys *DiscoveredKeys, vars *DiscoveredVars) {
+	for _, p := range s.ordered {
+		_, _ = s.Import(p.path) // Fails only for a cycle, which cannot start here.
 	}
 
 	var direct []sourceCall
 	callers := make(map[*types.Func][]sourceCall)
-	for _, p := range ordered {
+	for _, p := range s.ordered {
 		for _, file := range p.files {
 			// Walk each declaration separately to retain the owning function.
 			for _, decl := range file.Decls {
@@ -233,21 +203,20 @@ func discoverDirectory(keys *DiscoveredKeys, vars *DiscoveredVars, directory str
 					owner, _ = p.info.Defs[fn.Name].(*types.Func)
 					scope = p.info.Scopes[fn.Type]
 				}
-				ast.Inspect(decl, func(node ast.Node) bool {
+				inspectBlocks(decl, func(node ast.Node, block *goBlock) {
 					call, ok := node.(*ast.CallExpr)
 					if !ok {
-						return true
+						return
 					}
 					fn := calledFunction(call.Fun, p.info)
 					if fn == nil {
-						return true
+						return
 					}
-					c := sourceCall{call: call, owner: owner, info: p.info, scope: scope}
+					c := sourceCall{call: call, owner: owner, info: p.info, scope: scope, block: block}
 					callers[fn] = append(callers[fn], c)
 					if _, _, ok := lokynKeyArgument(c); ok {
 						direct = append(direct, c)
 					}
-					return true
 				})
 			}
 		}
@@ -256,7 +225,7 @@ func discoverDirectory(keys *DiscoveredKeys, vars *DiscoveredVars, directory str
 	var trace func(ast.Expr, sourceCall, bool, int)
 	trace = func(expr ast.Expr, context sourceCall, plural bool, depth int) {
 		if value := context.info.Types[expr].Value; value != nil && value.Kind() == constant.String {
-			appendDiscoveredKey(keys, constant.StringVal(value), plural, nil)
+			appendDiscoveredKey(keys, constant.StringVal(value), plural, nil, s.location(expr, context))
 			return
 		}
 		if index := parameterIndex(expr, context); index >= 0 && depth < maxWrapperDepth {
@@ -282,12 +251,13 @@ func discoverDirectory(keys *DiscoveredKeys, vars *DiscoveredVars, directory str
 		var text bytes.Buffer
 		_ = format.Node(&text, s.fset, expr)
 		position := s.fset.Position(expr.Pos())
-		file := relativeSourcePath(root, position.Filename)
+		file := relativeSourcePath(s.root, position.Filename)
 		scope := expressionScope(expr, context)
 		id, _ := json.Marshal([]string{file, scope, text.String()})
 		appendDiscoveredVar(vars, DiscoveredVar{
 			Var: Var(id), Expression: text.String(), File: file,
 			Scope: scope, Line: position.Line, IsPlural: plural,
+			Uses: []Location{s.location(expr, context)},
 		})
 	}
 	for _, call := range direct {
@@ -296,7 +266,16 @@ func discoverDirectory(keys *DiscoveredKeys, vars *DiscoveredVars, directory str
 			trace(call.call.Args[index], call, plural, 0)
 		}
 	}
-	return nil
+}
+
+// location is where expr, an argument of call, is written.
+func (s *goSource) location(expr ast.Expr, call sourceCall) Location {
+	// Unadjusted: a //line comment must not lead away from the scanned file.
+	position := s.fset.PositionFor(expr.Pos(), false)
+	return Location{
+		File: relativeSourcePath(s.root, position.Filename), Line: position.Line, Column: position.Column,
+		Context: call.block.context(),
+	}
 }
 
 func calledFunction(expr ast.Expr, info *types.Info) *types.Func {
@@ -377,28 +356,31 @@ func expressionScope(expr ast.Expr, context sourceCall) string {
 	return name
 }
 
-func appendDiscoveredKey(keys *DiscoveredKeys, text string, plural bool, err error) {
+func appendDiscoveredKey(keys *DiscoveredKeys, text string, plural bool, err error, uses ...Location) {
 	key := Key(text)
-	if i := keys.KeyIndex(key); i >= 0 {
-		if (*keys)[i].IsPlural != plural {
-			(*keys)[i].Err = fmt.Errorf("key %q is used as both singular and plural", text)
-		}
-	} else {
+	i := keys.KeyIndex(key)
+	if i < 0 {
+		i = len(*keys)
 		*keys = append(*keys, DiscoveredKey{Key: key, IsPlural: plural, Err: err})
+	} else if (*keys)[i].IsPlural != plural {
+		(*keys)[i].Err = fmt.Errorf("key %q is used as both singular and plural", text)
+	}
+	for _, use := range uses {
+		(*keys)[i].Uses = addUse((*keys)[i].Uses, use)
 	}
 }
 
 func appendDiscoveredVar(vars *DiscoveredVars, variable DiscoveredVar) {
-	if i := vars.VarIndex(variable.Var); i >= 0 {
-		if (*vars)[i].IsPlural != variable.IsPlural {
-			(*vars)[i].Err = fmt.Errorf("expression is used as both singular and plural")
-		}
-	} else {
+	i := vars.VarIndex(variable.Var)
+	if i < 0 {
 		*vars = append(*vars, variable)
+		return
 	}
-}
-
-func relativeSourcePath(root, path string) string {
-	file, _ := filepath.Rel(root, path)
-	return filepath.ToSlash(file)
+	known := &(*vars)[i]
+	if known.IsPlural != variable.IsPlural {
+		known.Err = fmt.Errorf("expression is used as both singular and plural")
+	}
+	for _, use := range variable.Uses {
+		known.Uses = addUse(known.Uses, use)
+	}
 }

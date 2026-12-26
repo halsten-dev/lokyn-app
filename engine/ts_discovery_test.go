@@ -85,7 +85,8 @@ func TestTSDynamicKeyIsAVariable(t *testing.T) {
 		t.Fatalf("keys=%+v vars=%+v", keys, vars)
 	}
 	want := DiscoveredVar{Var: "src/list.tsx:labels[id]", Expression: "labels[id]", File: "src/list.tsx", Line: 2}
-	if got := vars[0]; got != want {
+	if got := vars[0]; got.Var != want.Var || got.Expression != want.Expression || got.File != want.File ||
+		got.Scope != want.Scope || got.Line != want.Line || got.IsPlural != want.IsPlural || got.Err != want.Err {
 		t.Fatalf("var = %+v, want %+v", got, want)
 	}
 	if got := vars[1]; got.Expression != "`${n} items`" || !got.IsPlural || got.Line != 4 {

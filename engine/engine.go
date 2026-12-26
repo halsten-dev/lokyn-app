@@ -68,6 +68,9 @@ type DiscoveredKey struct {
 
 	// IsCreatedByUser holds the fact that this key was created by the user in the reconciliation screen.
 	IsCreatedByUser bool
+
+	// Uses holds every place where the key is written in the source files.
+	Uses []Location
 }
 
 // DiscoveredVar identifies an unresolved expression, not an exported key.
@@ -80,6 +83,7 @@ type DiscoveredVar struct {
 	Line       int // Display only; never part of the persisted identity.
 	IsPlural   bool
 	Err        error // Conflicting singular/plural uses or invalid discovery.
+	Uses       []Location
 }
 
 type VariableStatus string

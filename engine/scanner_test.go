@@ -1,0 +1,243 @@
+package engine
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const goHeader = "package example\nimport \"github.com/halsten-dev/lokyn\"\n"
+
+func writeSource(t *testing.T, root, name, content string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scan(t *testing.T, s *Scanner) ScanResult {
+	t.Helper()
+	result, err := s.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func scanSources(t *testing.T, sources map[string]string) ScanResult {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range sources {
+		writeSource(t, root, name, content)
+	}
+	result := scan(t, NewScanner(root))
+	requireBroken(t, result)
+	return result
+}
+
+func requireBroken(t *testing.T, result ScanResult, want ...string) {
+	t.Helper()
+	var got []string
+	for _, broken := range result.Broken {
+		if broken.Err == nil {
+			t.Fatalf("%s is broken without an error", broken.File)
+		}
+		got = append(got, broken.File)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("broken = %q, want %q", got, want)
+	}
+}
+
+func requireKeys(t *testing.T, result ScanResult, want ...Key) {
+	t.Helper()
+	var got []Key
+	for _, key := range result.Keys {
+		got = append(got, key.Key)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("keys = %q, want %q", got, want)
+	}
+}
+
+type place struct {
+	File         string
+	Line, Column int
+}
+
+func places(uses []Location) []place {
+	var result []place
+	for _, use := range uses {
+		result = append(result, place{use.File, use.Line, use.Column})
+	}
+	return result
+}
+
+func TestScanKeepsLastGoodSource(t *testing.T) {
+	root := t.TempDir()
+	good := goHeader + "var a = lokyn.L(\"Hello\")\n"
+	writeSource(t, root, "a.go", good)
+	s := NewScanner(root)
+	result := scan(t, s)
+	requireKeys(t, result, "Hello")
+	requireBroken(t, result)
+
+	// Twice: using the last good version must not replace or forget it.
+	for range 2 {
+		writeSource(t, root, "a.go", "package example\nfunc {")
+		result = scan(t, s)
+		requireKeys(t, result, "Hello")
+		requireBroken(t, result, "a.go")
+	}
+
+	writeSource(t, root, "a.go", strings.Replace(good, "Hello", "Repaired", 1))
+	result = scan(t, s)
+	requireKeys(t, result, "Repaired")
+	requireBroken(t, result)
+}
+
+func TestScanBrokenFromStart(t *testing.T) {
+	root := t.TempDir()
+	writeSource(t, root, "sub/broken.go", "package example\nvar a = lokyn.L(\"Broken\"")
+	writeSource(t, root, "valid.go", goHeader+"var a = lokyn.L(\"Valid\")\n")
+	result := scan(t, NewScanner(root))
+	requireKeys(t, result, "Valid")
+	requireBroken(t, result, "sub/broken.go")
+
+	keys, _, err := DiscoverKeys(root)
+	if err == nil || !strings.Contains(err.Error(), "broken.go") || !keys.ContainsKey("Valid") {
+		t.Fatalf("DiscoverKeys: keys=%+v err=%v", keys, err)
+	}
+}
+
+func TestScanDeletedFileIsForgotten(t *testing.T) {
+	root := t.TempDir()
+	writeSource(t, root, "a.go", goHeader+"var a = lokyn.L(\"Deleted\")\n")
+	writeSource(t, root, "b.ts", "t(\"Deleted too\");\n")
+	writeSource(t, root, "c.ts", "t(\"Kept\");\n")
+	s := NewScanner(root)
+	requireKeys(t, scan(t, s), "Deleted", "Deleted too", "Kept")
+	for _, name := range []string{"a.go", "b.ts"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := scan(t, s)
+	requireKeys(t, result, "Kept")
+	requireBroken(t, result)
+
+	// A new broken file with the old name must not revive the old content.
+	writeSource(t, root, "a.go", "nonsense")
+	result = scan(t, s)
+	requireKeys(t, result, "Kept")
+	requireBroken(t, result, "a.go")
+}
+
+func TestScanUnreadableFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("folder permissions are not enforced")
+	}
+	root := t.TempDir()
+	writeSource(t, root, "locked/a.ts", "t(\"Locked\");\n")
+	writeSource(t, root, "z.ts", "t(\"Rest\");\n")
+	locked := filepath.Join(root, "locked")
+	known := NewScanner(root)
+	requireKeys(t, scan(t, known), "Locked", "Rest")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0755) })
+
+	result := scan(t, NewScanner(root))
+	requireKeys(t, result, "Rest")
+	requireBroken(t, result, "locked")
+
+	for range 2 {
+		result = scan(t, known)
+		requireKeys(t, result, "Locked", "Rest")
+		requireBroken(t, result, "locked")
+	}
+}
+
+func TestScanUnreadableFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file permissions are not enforced")
+	}
+	root := t.TempDir()
+	writeSource(t, root, "a.ts", "t(\"Hello\");\n")
+	s := NewScanner(root)
+	scan(t, s)
+	if err := os.Chmod(filepath.Join(root, "a.ts"), 0); err != nil {
+		t.Fatal(err)
+	}
+	result := scan(t, s)
+	requireKeys(t, result, "Hello")
+	requireBroken(t, result, "a.ts")
+}
+
+func TestScanMissingRoot(t *testing.T) {
+	if _, err := NewScanner(filepath.Join(t.TempDir(), "missing")).Scan(); err == nil {
+		t.Fatal("scanning a missing folder succeeded")
+	}
+}
+
+func TestKeyUsesListsEveryUse(t *testing.T) {
+	result := scanSources(t, map[string]string{
+		"a.go":       goHeader + "var a = lokyn.L(\"Hello\")\n",
+		"sub/b.go":   goHeader + "\nfunc b() {\n\tlokyn.L(\"Hello\")\n}\n",
+		"web/c.ts":   "const x = 1;\nconst c = x + t(\"Hello\");\n",
+		"web/d.html": "t(\"Hello\")",
+	})
+	want := []place{{"a.go", 3, 17}, {"sub/b.go", 5, 10}, {"web/c.ts", 2, 17}}
+	if len(result.Keys) != 1 || !reflect.DeepEqual(places(result.Keys[0].Uses), want) {
+		t.Fatalf("keys = %+v, want uses %+v", result.Keys, want)
+	}
+}
+
+func TestVarUsesListsEveryUse(t *testing.T) {
+	result := scanSources(t, map[string]string{
+		"a.ts": "function a(status){ t(status) }\nfunction b(status){ t(status) }\n",
+	})
+	want := []Location{
+		{"a.ts", 1, 23, []string{"function a(status)"}},
+		{"a.ts", 2, 23, []string{"function b(status)"}},
+	}
+	if len(result.Vars) != 1 || !reflect.DeepEqual(result.Vars[0].Uses, want) {
+		t.Fatalf("vars = %+v, want uses %+v", result.Vars, want)
+	}
+}
+
+// The use is where the key is written, once, however many calls it reaches.
+func TestUsesThroughWrappers(t *testing.T) {
+	result := scanSources(t, map[string]string{
+		"a.go": goHeader + `const name = "Constant"
+func tr(key string) string { return lokyn.L(key) + lokyn.L(key) }
+func outer(key string) string { return tr(key) }
+func use(dynamic string) {
+	outer("Wrapped")
+	tr(dynamic)
+	lokyn.L(name)
+}
+`,
+	})
+	requireKeys(t, result, "Wrapped", "Constant")
+	for key, want := range map[Key]place{"Wrapped": {"a.go", 7, 8}, "Constant": {"a.go", 9, 10}} {
+		uses := result.Keys[result.Keys.KeyIndex(key)].Uses
+		if !reflect.DeepEqual(places(uses), []place{want}) || !slices.Equal(uses[0].Context, []string{"use"}) {
+			t.Fatalf("%s uses = %+v, want %+v", key, uses, want)
+		}
+	}
+	if len(result.Vars) != 1 || !reflect.DeepEqual(places(result.Vars[0].Uses), []place{{"a.go", 8, 5}}) {
+		t.Fatalf("vars = %+v", result.Vars)
+	}
+}
