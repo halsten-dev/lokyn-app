@@ -70,7 +70,11 @@ func TestLeaveKeepsWhatCannotBeSaved(t *testing.T) {
 	repair()
 	must(t, first.ws.SetText("two", "fr", workspace.FormOne, "Deux"))
 	x.click("back")
-	x.waitOn("open")
+	x.waitOn("leave-anyway")
+	if x.sees("could not be saved for later") {
+		t.Error("the edits are protected now")
+	}
+	must(t, a.Leave()) // The window goes without an answer.
 	w, err := workspace.Open(first.root, workspace.Options{DraftDir: a.config.StateDir})
 	must(t, err)
 	must(t, w.RestoreDraft())

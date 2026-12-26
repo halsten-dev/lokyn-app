@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,9 @@ type Config struct {
 	// PickFolder asks the user for a folder. It returns "" if the user cancels, and is
 	// never called on the UI thread.
 	PickFolder func(title string) (string, error)
+	// Raise brings the window to the front, when a question appears that the app needs an
+	// answer to before it can end. It may be nil.
+	Raise func()
 }
 
 // The pages.
@@ -36,7 +40,8 @@ const (
 	pageStart     = "start"
 	pageCreate    = "create"
 	pageWorkspace = "workspace"
-	pageSettings  = "settings"
+	pageSettings  = "settings" // Of the app.
+	pageProject   = "project-settings"
 )
 
 // App is the content of the window. Its exported methods can be called from any
@@ -55,6 +60,8 @@ type App struct {
 	problem     *fluidui.Property[string] // Why the last action failed, or empty.
 	// leaveProblem is the text of question, or empty.
 	leaveProblem *fluidui.Property[string]
+	leaveOpen    *fluidui.Property[bool]
+	leaveEdits   *fluidui.Property[bool] // The question is about edits, which can be exported.
 
 	recent *fluidui.Property[[]recentProject]
 	create createForm
@@ -84,6 +91,13 @@ type App struct {
 	renames        renameView
 	newKey         newKeyForm
 	translation    translation
+	exporting      exporting
+	recovery       recovery
+	keyForm        settingsForm
+	projectForm    projectForm
+	// settingsProblem is about the user's own files. replacedSettings says that saving replaces
+	// settings that could not be read. Both can be empty.
+	settingsProblem, replacedSettings *fluidui.Property[string]
 
 	// expression is the selected one, or empty.
 	expression          *fluidui.Property[engine.Var]
@@ -99,6 +113,9 @@ type App struct {
 
 	picking atomic.Bool
 	saving  sync.Mutex // Held while the settings are written. Taken before mu.
+	// settingsErr tells why the settings could not be read. Until the user saves others, the
+	// file stays as it is. Guarded by saving.
+	settingsErr error
 	// switching is held while the open project is replaced or closed, which can take
 	// some time. Never taken on the UI thread. Taken before mu.
 	switching  sync.Mutex
@@ -119,6 +136,7 @@ type App struct {
 	openWorkspace func(dir string, o workspace.Options) (*workspace.Workspace, error)
 	startWatch    func(root string, extra []string, on func(watch.Kind)) (stop func(), err error)
 	newTranslator func(key string) workspace.Translator
+	checkKey      func(ctx context.Context, key string) error
 	closed        func(root string) // Told when a project that nobody waits for is closed.
 	checkLink     func(*workspace.Workspace, engine.Var, engine.Key) (keyCheck, bool)
 	// checkTime is how long the UI thread may check keys before the rest goes to the
@@ -157,6 +175,13 @@ func New(c Config) *App {
 		leaveNote:    fluidui.NewProperty(""),
 		newKey:       newNewKeyForm(),
 		translation:  newTranslation(),
+		exporting:    newExporting(),
+		recovery:     newRecovery(),
+		keyForm:      newSettingsForm(),
+		projectForm:  newProjectForm(),
+		settingsErr:  c.SettingsErr,
+		leaveOpen:    fluidui.NewProperty(false),
+		leaveEdits:   fluidui.NewProperty(false),
 
 		expression:          fluidui.NewProperty(engine.Var("")),
 		expressionRowsShown: fluidui.NewProperty([]expressionRow(nil)),
@@ -168,11 +193,14 @@ func New(c Config) *App {
 		openWorkspace: workspace.Open,
 		startWatch:    watch.Start,
 		newTranslator: func(key string) workspace.Translator { return deepl.New(key) },
+		checkKey:      func(ctx context.Context, key string) error { return deepl.New(key).Check(ctx) },
 		closed:        func(string) {},
 		checkLink:     checkLink,
 		checkTime:     8 * time.Millisecond,
 		now:           time.Now,
 	}
+	a.settingsProblem = fluidui.NewProperty(a.startProblem())
+	a.replacedSettings = fluidui.NewProperty(a.replacedText())
 	show := func() {
 		if s := a.current(); s != nil {
 			s.touch()
@@ -229,13 +257,13 @@ func (a *App) Content() fluidui.Element {
 		Page(pageStart, a.startPage()).
 		Page(pageCreate, a.createPage()).
 		Page(pageWorkspace, a.workspacePage()).
-		Page(pageSettings, a.settingsPage())
+		Page(pageSettings, a.settingsPage()).
+		Page(pageProject, a.projectPage())
 	return a.guardClicks(fluidui.FlexColumn(
 		fluidui.ScrollArea(fluidui.FlexColumn(
 			notice("problem", fluidui.ToneDestructive, a.problem,
 				fluidui.Button(lokyn.L("Close")).ID("problem-dismiss").Variant(fluidui.Ghost).Small().
 					OnClick(func() { a.problem.Set("") })).Margin(16, 24, 0, 24),
-			a.leaveNotice(),
 			a.loadingPanel(),
 			fluidui.FlexColumn(pages).Fluid().Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(minPageHeight)).
 				BindVisible(fluidui.Computed(a.loading, func(what string) bool { return what == "" })),
@@ -246,6 +274,8 @@ func (a *App) Content() fluidui.Element {
 		a.newKeyDialog(),
 		a.translationDialog(),
 		a.noDeepLDialog(),
+		a.exportDialog(),
+		a.leaveDialog(),
 	).Fill())
 }
 
@@ -288,21 +318,3 @@ func (a *App) setField(id string, field *fluidui.Property[string], text string) 
 
 // fail tells the user why an action failed.
 func (a *App) fail(err error) { a.problem.Set(message(err)) }
-
-// updateSettings changes the settings and saves them, unless that would replace settings
-// that could not be read. Not to be called on the UI thread.
-func (a *App) updateSettings(change func(*settings.Settings)) {
-	a.saving.Lock()
-	defer a.saving.Unlock()
-	a.mu.Lock()
-	change(&a.settings)
-	s := a.settings
-	a.mu.Unlock()
-	a.showRecent(s.Recent)
-	if a.config.SettingsErr != nil {
-		return
-	}
-	if err := settings.Save(a.config.ConfigDir, s); err != nil {
-		a.fail(err)
-	}
-}

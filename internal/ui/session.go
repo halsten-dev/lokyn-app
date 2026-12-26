@@ -90,6 +90,10 @@ func (a *App) keepShown(ctx context.Context, s *session) {
 			return
 		case <-s.stale:
 			a.refresh(s)
+			a.recheckExport(s)
+			if a.outside.Get() && !s.ws.Dirty() { // Nothing is in the way of the files any more.
+				a.checkDisk(s)
+			}
 		}
 	}
 }
@@ -130,6 +134,7 @@ func (a *App) filesChanged(ctx context.Context, s *session, kind watch.Kind) {
 		a.rescan(ctx, s)
 	case watch.ProjectFiles:
 		a.checkDisk(s)
+		a.recheckExport(s)
 	case watch.Incomplete:
 		a.watching.Set(watchMessage(nil))
 	}
@@ -149,7 +154,11 @@ func (a *App) rescan(ctx context.Context, s *session) {
 func (a *App) checkDisk(s *session) {
 	changed, err := s.ws.CheckDisk()
 	if err != nil {
-		a.fail(err)
+		if s.ws.Dirty() { // This can take the place of what a failed export told.
+			a.exportFailed(err)
+		} else {
+			a.fail(err)
+		}
 		return
 	}
 	a.outside.Set(changed && s.ws.Dirty())

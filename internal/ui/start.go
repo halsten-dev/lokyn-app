@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/halsten-dev/lokyn"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
@@ -32,15 +31,6 @@ func (a *App) startPage() fluidui.Element {
 	list := openRows(fluidui.List(a.recent, a.recentRow).ID("recent").
 		Key(func(p recentProject) string { return p.Path }).Select(chosen).Element,
 		func() { a.OpenProject(chosen.Get().Path) })
-	var problems []string
-	if a.config.SettingsErr != nil {
-		problems = append(problems, lokyn.L("The app settings could not be read. The app uses its defaults and does not save anything over them until you save the settings.")+
-			"\n"+detail(a.config.SettingsErr))
-	}
-	if text := a.noDraftsText(); text != "" {
-		problems = append(problems, text)
-	}
-
 	return column(
 		fluidui.FlexRow(
 			fluidui.FlexColumn(
@@ -48,9 +38,9 @@ func (a *App) startPage() fluidui.Element {
 				fluidui.Text(lokyn.L("Translate the texts of your program.")).Muted(),
 			).Gap(4).Grow(1).Basis(fluidui.Px(0)),
 			fluidui.Button(lokyn.L("Settings")).ID("open-settings").Variant(fluidui.Ghost).
-				OnClick(func() { a.show(pageSettings) }),
+				OnClick(a.showSettings),
 		).Gap(16).Align(fluidui.AlignStart).Fluid(),
-		notice("settings-problem", fluidui.ToneWarning, fluidui.NewProperty(strings.Join(problems, "\n"))),
+		notice("settings-problem", fluidui.ToneWarning, a.settingsProblem),
 		fluidui.FlexRow(
 			fluidui.Button(lokyn.L("Open folder…")).ID(openButton).OnClick(a.pickFolder),
 		),
@@ -128,13 +118,4 @@ func (a *App) pickFolder() {
 			a.OpenProject(dir)
 		}
 	}()
-}
-
-// settingsPage is a placeholder.
-func (a *App) settingsPage() fluidui.Element {
-	return column(
-		title(lokyn.L("Settings")),
-		fluidui.Text(lokyn.L("There is nothing to set yet.")).Muted(),
-		fluidui.FlexRow(fluidui.Button(lokyn.L("Back")).ID("settings-back").Variant(fluidui.Outline).OnClick(a.goHome)),
-	)
 }

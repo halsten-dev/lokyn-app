@@ -273,6 +273,8 @@ func TestUnusedUndoRefused(t *testing.T) {
 	second := newProject(t, "second") // There it would be false.
 	write(t, second, threeUnused)
 	a.OpenProject(second)
+	x.waitOn("leave-anyway")
+	x.click("leave-anyway")
 	x.waitProject("second")
 	x.filter("Unused")
 	x.waitOn(unusedPart)

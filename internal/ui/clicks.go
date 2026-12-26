@@ -215,6 +215,12 @@ func (a *App) noteOf(id string) *fluidui.Property[string] {
 		return a.renames.note
 	case id == singularButton, id == pluralButton:
 		return a.detail.choice.note
+	case id == restoreButton:
+		return a.recovery.note
+	case id == saveSettingsID:
+		return a.keyForm.note
+	case id == saveProjectButton:
+		return a.projectForm.note
 	}
 	return nil
 }

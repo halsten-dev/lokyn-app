@@ -168,6 +168,8 @@ func TestRenameWhileLeaving(t *testing.T) {
 	a.OpenProject(newProject(t, "second"))
 	x.waitText("Opening second")
 	a.refreshing.Unlock()
+	x.waitOn("leave-export")
+	x.click("leave-export")
 	x.waitProject("second")
 	x.waitNames("one", "two")
 	if a.renames.busy.Get() || a.info.Get() != "" || a.problem.Get() != "" || a.renames.selected.Get().Is {
@@ -176,7 +178,6 @@ func TestRenameWhileLeaving(t *testing.T) {
 	w, err := workspace.Open(first, workspace.Options{DraftDir: a.config.StateDir})
 	must(t, err)
 	defer w.Abandon()
-	must(t, w.RestoreDraft())
 	if k, ok := w.Key("Open all the files"); !ok || k.Translations[1].OneValue != "Ouvrir" {
 		t.Error("the rename is lost")
 	}

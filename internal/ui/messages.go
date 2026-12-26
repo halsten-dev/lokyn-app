@@ -74,6 +74,15 @@ var known = []struct {
 		return lokyn.L("The code or the texts have changed, so nothing was renamed. Look at the suggestions again.")
 	}},
 	{workspace.ErrUnexported, func() string { return lokyn.L("There are edits that are not exported. Export or undo them first.") }},
+	{workspace.ErrEditsChanged, func() string {
+		return lokyn.L("There are other edits by now, so nothing was dropped. Look at them and choose again.")
+	}},
+	{workspace.ErrReportOutdated, func() string {
+		return lokyn.L("The project has changed since you looked, so nothing was exported. Export again.")
+	}},
+	{workspace.ErrProjectChanged, func() string {
+		return lokyn.L("The project settings were changed outside the app, so nothing was saved. Look at them and change them again.")
+	}},
 	{workspace.ErrNothingToRedo, func() string { return lokyn.L("There is nothing to redo. Go on editing.") }},
 	{workspace.ErrNoTranslator, noKey},
 	{workspace.ErrTranslating, func() string { return lokyn.L("A translation is running. Wait for it or cancel it, and try again.") }},
@@ -193,32 +202,123 @@ func brokenText(broken []engine.BrokenFile) string {
 
 // leaveMessage tells what would be lost by leaving a project.
 func leaveMessage(q *leaveQuestion) string {
-	text := fmt.Sprintf(lokyn.L("%s was not closed, because its edits that are not exported could not be saved for later. If you leave anyway, these edits are lost."), q.name) +
-		"\n" + detail(q.err)
-	var lists *unconfirmedError
-	if errors.As(q.err, &lists) {
-		n := len(lists.expressions)
-		text = fmt.Sprintf(lokyn.P("%s was not closed, because you changed the key lists of %d expressions without confirming them. If you leave anyway, these changes are lost. All other edits are kept.", n), q.name, n) +
-			"\n" + someLines(lists.expressions)
-	}
+	var parts []string
+	add := func(lines ...string) { parts = append(parts, strings.Join(lines, "\n")) }
 	if q.created != "" {
-		text = fmt.Sprintf(lokyn.L("The new project in %s was created."), q.created) + "\n" + text
+		add(fmt.Sprintf(lokyn.L("The new project in %s was created."), q.created))
 	}
-	return text
+	at := &q.stake
+	switch {
+	case at.edits.Dirty:
+		add(append([]string{fmt.Sprintf(lokyn.L("%s has edits that are not exported. Export writes them into the project. Discard deletes them for good, with their copy for recovery."), q.name)},
+			editLines(at.edits)...)...)
+		if at.stuck {
+			add(lokyn.L("Their copy for recovery could not be deleted. If you discard them again, the app closes the project and offers that copy the next time."), detail(at.err))
+		} else if at.err != nil {
+			add(lokyn.L("These edits could not be saved for later."), detail(at.err))
+		}
+	case at.err != nil:
+		add(fmt.Sprintf(lokyn.L("%s was not closed, because its recovery draft is not up to date. All edits are exported. If you leave anyway, the app may offer older edits when you open the project again."), q.name),
+			detail(at.err))
+		if lost := editLines(at.edits); len(lost) > 0 {
+			add(append([]string{lokyn.L("These could not be saved either, and are lost if you leave:")}, lost...)...)
+		}
+	}
+	if n := len(at.lists); n > 0 {
+		add(fmt.Sprintf(lokyn.P("You changed the key lists of %d expressions without confirming them. Leaving loses these changes, also after an export. Cancel if you want to confirm them.", n), n),
+			bullets(at.lists))
+	}
+	return strings.Join(parts, "\n\n")
 }
 
-// someLines lists texts, but not very many.
-func someLines(texts []string) string {
-	const most = 5
-	rest := len(texts) - most
-	if rest > 0 {
-		texts = texts[:most]
+func bullets(texts []string) string { return "• " + strings.Join(texts, "\n• ") }
+
+// editLines names what is not exported.
+func editLines(u workspace.Unexported) []string {
+	var lines []string
+	if n := len(u.Keys); n > 0 {
+		names := make([]string, n)
+		for i, key := range u.Keys {
+			names[i] = oneLine(string(key))
+		}
+		lines = append(lines, fmt.Sprintf(lokyn.P("Edits of %d keys:", n), n), bullets(names))
 	}
-	text := "• " + strings.Join(texts, "\n• ")
-	if rest > 0 {
-		text += "\n" + fmt.Sprintf(lokyn.P("and %d more", rest), rest)
+	if n := len(u.Expressions); n > 0 {
+		lines = append(lines, fmt.Sprintf(lokyn.P("Decisions about %d expressions:", n), n), bullets(u.Expressions))
 	}
-	return text
+	if len(u.LeftOut) > 0 {
+		lines = append(lines, lokyn.L("Earlier edits that could not be restored:"), bullets(leftOutTexts(u.LeftOut)))
+	}
+	return lines
+}
+
+func leftOutTexts(left []workspace.LeftOut) []string {
+	texts := make([]string, len(left))
+	for i, l := range left {
+		texts[i] = leftOutText(l)
+	}
+	return texts
+}
+
+// exportText names everything that the user has to know before an export, in full.
+func exportText(r workspace.ExportReport, edits workspace.Unexported) string {
+	var parts []string
+	group := func(about string, names []string) {
+		if len(names) > 0 {
+			parts = append(parts, about+"\n"+bullets(names))
+		}
+	}
+	keys := func(all []engine.Key) []string {
+		names := make([]string, len(all))
+		for i, key := range all {
+			names[i] = oneLine(string(key))
+		}
+		return names
+	}
+	expressions := func(rows []workspace.ExpressionRow) []string {
+		names := make([]string, len(rows))
+		for i, r := range rows {
+			names[i] = oneLine(r.Expression) + " (" + place(r.File, r.Line) + ")"
+		}
+		return names
+	}
+	group(lokyn.L("Overwrite replaces what these files hold now with what the app has:"), r.ChangedOnDisk)
+	if len(r.ChangedOnDisk) > 0 && !edits.None() {
+		parts = append(parts, strings.Join(append([]string{lokyn.L("Reload loads the files instead, and deletes your edits that are not exported.")}, editLines(edits)...), "\n"))
+	}
+	group(lokyn.L("No keys are chosen for these expressions, so their texts may be missing in your program:"), expressions(r.Unresolved))
+	group(lokyn.L("The code of these expressions has changed since you decided about them. Check their keys:"), expressions(r.Review))
+	group(lokyn.L("These keys are used or stored both as singular and as plural:"), keys(r.Problems))
+	group(lokyn.L("These plural keys have a text for many, but none for one:"), keys(r.NoOne))
+	broken := make([]string, len(r.Broken))
+	for i, b := range r.Broken {
+		file := b.File
+		if file == "." {
+			file = lokyn.L("the project folder")
+		}
+		broken[i] = file + "\n   " + detail(b.Err)
+	}
+	group(lokyn.L("These source files cannot be read, so keys may be missing:"), broken)
+	group(lokyn.L("These keys were added by hand and have no text. The files cannot keep them, so they are gone when you open the project again:"), keys(r.EmptyManual))
+	group(lokyn.L("These earlier edits could not be restored. The app forgets them with the export, so copy what you still need:"), leftOutTexts(r.LeftOut))
+	if len(parts) == 0 {
+		parts = append(parts, lokyn.L("There is nothing to confirm any more."))
+	}
+	if r.Missing > 0 {
+		parts = append(parts, missingText(r.Missing))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func missingText(n int) string {
+	return fmt.Sprintf(lokyn.P("%d keys lack a text in at least one language.", n), n)
+}
+
+func exportedText(missing int) string {
+	if missing == 0 {
+		return lokyn.L("Exported. No text is missing.")
+	}
+	return lokyn.L("Exported.") + " " + missingText(missing)
 }
 
 // noDraftsText warns that nothing is saved for later, or is empty.

@@ -2,8 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -472,7 +470,10 @@ func TestExpressionUndoMakesEditStored(t *testing.T) {
 	x.click("redo")
 	x.waitList("y: No list yet", "x: Linked")
 	x.click(backButton)
-	x.wait(func() bool { return a.current() == nil }) // Without a question.
+	x.waitOn("leave-anyway")
+	if x.sees("without confirming") { // The link is an edit like any other.
+		t.Errorf("the question is %q", a.leaveProblem.Get())
+	}
 }
 
 // An assistive tool can paste without Ctrl+V.
@@ -510,26 +511,19 @@ func TestExpressionWording(t *testing.T) {
 
 // The answer to one question is none to the next, which takes its place.
 func TestLeaveQuestionDoubleClick(t *testing.T) {
-	a, x := expressions(t, choice, func(a *App) { a.config.StateDir = filepath.Join(a.config.StateDir, "file") })
-	must(t, os.WriteFile(a.config.StateDir, nil, 0o600))
+	a, x := expressions(t, choice)
 	must(t, a.current().ws.SetText("open", "fr", workspace.FormOne, "Ouvert"))
-	x.choose("status")
-	x.add("open")
-	x.ui.Viewport.W = 2400 // Both questions have the same height.
 	x.click(backButton)
-	x.waitText("without confirming")
-	px, py := x.at("leave-anyway")
-	x.tap(px, py)
-	for !strings.Contains(a.leaveProblem.Get(), "could not be saved") {
+	x.waitOn("leave-anyway")
+	must(t, a.current().ws.SetText("closed", "fr", workspace.FormOne, "Fermé"))
+	x.press1("leave-anyway")
+	for !strings.Contains(a.leaveProblem.Get(), "• closed") {
 		x.pause()
 	}
 	for range 3 {
 		x.frame()
 	}
-	if nx, ny := x.at("leave-anyway"); nx != px || ny != py {
-		t.Fatalf("the button has moved from %v, %v to %v, %v", px, py, nx, ny)
-	}
-	x.tap(px, py)
+	x.press1("leave-anyway")
 	for range 50 {
 		x.pause()
 		x.frame()

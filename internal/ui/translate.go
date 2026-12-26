@@ -29,6 +29,7 @@ type translation struct {
 
 	mu     *sync.Mutex
 	cancel context.CancelFunc // Nil if no job runs.
+	done   chan struct{}      // Closed when the last job ends.
 }
 
 // progress counts keys. Total is 0 if there is nothing to count.
@@ -63,6 +64,21 @@ func (t *translation) stop() {
 	defer t.mu.Unlock()
 	if t.cancel != nil {
 		t.cancel()
+	}
+}
+
+// finish cancels the job, if one runs, and waits until what has arrived is in the project.
+func (t *translation) finish(ctx context.Context) {
+	t.stop()
+	t.mu.Lock()
+	done := t.done
+	t.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -162,7 +178,9 @@ func (a *App) translate(s *session, job func(context.Context) (workspace.Transla
 		return
 	}
 	mine, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	if !s.run(func(ctx context.Context) {
+		defer close(done)
 		defer context.AfterFunc(ctx, cancel)()
 		result, err := job(mine)
 		cancel()
@@ -182,7 +200,7 @@ func (a *App) translate(s *session, job func(context.Context) (workspace.Transla
 		cancel()
 		return
 	}
-	t.cancel = cancel
+	t.cancel, t.done = cancel, done
 	t.reset()
 	t.progress.Set(progress{})
 	t.running.Set(true)
@@ -269,7 +287,7 @@ func (a *App) noDeepLDialog() fluidui.Element {
 	return fluidui.AlertDialog(fluidui.FlexRow(
 		fluidui.Button(lokyn.L("Cancel")).ID("no-deepl-cancel").Variant(fluidui.Outline).CloseTarget("no-deepl"),
 		fluidui.Button(lokyn.L("Open settings")).ID("no-deepl-settings").CloseTarget("no-deepl").
-			OnClick(func() { a.show(pageSettings) }),
+			OnClick(a.showSettings),
 	)).ID("no-deepl").Title(lokyn.L("Translate with DeepL")).
 		Description(lokyn.L("The app translates with DeepL, which needs a key of a DeepL account. A free account is enough. Enter the key in the settings.")).
 		CancelID("no-deepl-settings").BindOpen(a.translation.noKey)

@@ -680,7 +680,7 @@ func TestExpressionLeave(t *testing.T) {
 			}
 		})
 	}
-	// Agreeing to lose the lists does not mean to lose the texts.
+	// Both are in one question.
 	t.Run("texts cannot be saved", func(t *testing.T) {
 		c := testConfig(t)
 		c.StateDir = filepath.Join(c.StateDir, "file")
@@ -691,10 +691,8 @@ func TestExpressionLeave(t *testing.T) {
 		x.add("open")
 		x.click(backButton)
 		x.waitText("without confirming")
-		x.click("leave-anyway")
-		x.waitText("could not be saved for later")
-		if a.current() == nil || !a.current().ws.Dirty() {
-			t.Fatal("the texts are gone")
+		if !x.sees("could not be saved for later") || !x.sees("• open") {
+			t.Errorf("the question is %q", a.leaveProblem.Get())
 		}
 		x.click("leave-anyway")
 		x.waitOn(openButton)

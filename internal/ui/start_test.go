@@ -10,7 +10,9 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 
+	"github.com/halsten-dev/lokyn-app/engine"
 	"github.com/halsten-dev/lokyn-app/internal/settings"
+	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
 // inRow clicks a widget in the row of a recent project.
@@ -177,7 +179,6 @@ func TestSmallWindowWithNotices(t *testing.T) {
 	a.Attach(x.ui)
 	x.settle()
 	a.fail(errors.New(strings.Repeat("another reason ", 12)))
-	a.askLeave(&leaveQuestion{err: errors.New(strings.Repeat("a third reason ", 12)), name: "shop"})
 	for page, ids := range map[string][]string{
 		pageStart:     {"open", "open-settings"},
 		pageCreate:    {"export", "languages::input", "create", "create-back"},
@@ -186,7 +187,7 @@ func TestSmallWindowWithNotices(t *testing.T) {
 	} {
 		a.page.Set(page)
 		x.settle()
-		for _, id := range append(ids, "problem-dismiss", "leave-anyway", "leave-stay") {
+		for _, id := range append(ids, "problem-dismiss") {
 			x.reach(id)
 		}
 	}
@@ -201,6 +202,17 @@ func TestSmallWindowWithNotices(t *testing.T) {
 	x.key(fluidui.KeyEnd, fluidui.Modifiers{})
 	if b := x.findRow("recent", "name", "j").Bounds; b.Y < 0 || b.Y+b.H > 400 {
 		t.Errorf("the last project is at %+v", b)
+	}
+
+	// The question before leaving is above everything, with all of its buttons.
+	edits := workspace.Unexported{Dirty: true, Keys: []engine.Key{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"}}
+	a.askLeave(&leaveQuestion{name: "shop", stake: stake{edits: edits, lists: []string{"x (a.go:1)"}, err: errors.New(strings.Repeat("a third reason ", 12))}})
+	a.leaveNote.Set(tooEarly())
+	x.settle()
+	for _, id := range []string{"leave-stay", "leave-anyway", "leave-export"} {
+		if b := x.find(id).Bounds; !x.on(id) || b.X < 0 || b.Y < 0 || b.X+b.W > 480 || b.Y+b.H > 390 {
+			t.Errorf("%s is at %+v", id, b)
+		}
 	}
 }
 

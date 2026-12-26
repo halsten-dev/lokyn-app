@@ -39,6 +39,7 @@ type projectView struct {
 	SavedAt      time.Time
 	FilesChanged bool
 	DraftProblem string
+	DraftBlocked bool // The user can try to read the earlier draft again, or put it aside.
 	LeftOut      string
 }
 
@@ -57,14 +58,11 @@ func (a *App) refresh(s *session) {
 	draft, pending := w.Draft()
 	v.Pending, v.SavedAt, v.FilesChanged = pending, draft.SavedAt, draft.FilesChanged
 	if err := w.DraftError(); err != nil {
-		v.DraftProblem = lokyn.L("There is a problem with the recovery draft, which protects edits that are not exported.") + "\n" + detail(err)
+		v.DraftBlocked = w.DraftBlocked()
+		v.DraftProblem = draftProblemText(err, v.DraftBlocked)
 	}
 	if left := w.LeftOut(); len(left) > 0 {
-		lines := []string{lokyn.L("These earlier edits do not fit the project any more and were left out. Look at them and repeat them if you still need them:")}
-		for _, l := range left {
-			lines = append(lines, "• "+leftOutText(l))
-		}
-		v.LeftOut = strings.Join(lines, "\n")
+		v.LeftOut = bullets(leftOutTexts(left))
 	}
 	a.view.Set(v)
 	a.showFilters(v)
@@ -87,6 +85,7 @@ func (a *App) resetPage() {
 	a.unused.noList()
 	a.unused.note.Set("")
 	a.info.Set("")
+	a.recovery.note.Set("")
 	a.translation.reset()
 	for _, open := range a.dialogs() {
 		open.Set(false)
@@ -95,7 +94,8 @@ func (a *App) resetPage() {
 
 // dialogs returns the state of every dialog over the page.
 func (a *App) dialogs() []*fluidui.Property[bool] {
-	return []*fluidui.Property[bool]{a.askDiscard, a.newKey.open, a.askSingular, a.unused.askBroken, a.translation.ask, a.translation.noKey}
+	return []*fluidui.Property[bool]{a.askDiscard, a.newKey.open, a.askSingular, a.unused.askBroken, a.translation.ask, a.translation.noKey,
+		a.exporting.open, a.leaveOpen}
 }
 
 // ready reports whether the page can be used now.
@@ -135,13 +135,15 @@ func (a *App) workspacePage() fluidui.Element {
 		notice("watching", fluidui.ToneNone, a.watching, rescan("rescan")),
 		notice("scanning", fluidui.ToneWarning, a.scanning, rescan("rescan-failed")),
 		notice("broken", fluidui.ToneWarning, text(func(v projectView) string { return v.Broken })),
-		notice("outside", fluidui.ToneWarning, outside),
-		notice("draft-problem", fluidui.ToneWarning, text(func(v projectView) string { return v.DraftProblem })),
+		notice("outside", fluidui.ToneWarning, outside,
+			fluidui.Button(lokyn.L("Reload or overwrite…")).ID("outside-decide").Variant(fluidui.Outline).
+				BindEnabled(a.exporting.idle()).OnClick(a.decideFiles)),
+		a.draftNotice(),
 		notice("info", fluidui.ToneNone, a.info,
 			fluidui.Button(lokyn.L("Close")).ID("info-close").Variant(fluidui.Ghost).OnClick(func() { a.info.Set("") })),
 		a.recoveryQuestion(),
 		fluidui.FlexColumn(
-			notice("left-out", fluidui.ToneWarning, text(func(v projectView) string { return v.LeftOut })),
+			a.leftOutNotice(),
 			a.translationPanel(),
 			notice("locked", fluidui.ToneNone, locked),
 			a.unusedPanel(),
@@ -211,8 +213,10 @@ func (a *App) toolbar() fluidui.Element {
 				BindEnabled(a.translation.idle()).OnClick(a.translateMissing),
 			iconButton(translateSmall, lucide.Languages, lokyn.L("Translate every missing text with DeepL"),
 				shortcut("Shift", "T"), a.translateMissing).BindEnabled(a.translation.idle()),
+			iconButton("project-settings", lucide.Settings, lokyn.L("Project settings"), "", a.openProjectSettings),
 			fluidui.Button(lokyn.L("Export")).ID("export-project").
-				WithTooltip(withShortcut(lokyn.L("Write the texts into the project"), shortcut("E"))).OnClick(a.export),
+				WithTooltip(withShortcut(lokyn.L("Write the texts into the project"), shortcut("E"))).
+				BindEnabled(a.exporting.idle()).OnClick(a.export),
 		).Gap(4).Align(fluidui.AlignCenter).NoShrink().BindVisible(a.decided()),
 	).Gap(8).Align(fluidui.AlignCenter).Fluid().NoShrink()
 }
@@ -353,6 +357,3 @@ func (a *App) redo() {
 		a.fail(err)
 	}
 }
-
-// export is a placeholder.
-func (a *App) export() { a.info.Set(lokyn.L("Exporting comes with a later version of the app.")) }

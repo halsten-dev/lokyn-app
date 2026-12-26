@@ -107,6 +107,7 @@ func (a *App) begin(what string, cancellable bool) int {
 	a.waiting, a.next, a.afterLeave = true, "", nil
 	a.problem.Set("")
 	a.askLeave(nil)
+	a.exporting.open.Set(false) // Its answer could only come too late.
 	a.cancellable.Set(cancellable)
 	a.loading.Set(what)
 	return a.opening
@@ -140,7 +141,7 @@ func (a *App) settle() {
 	if page == "" {
 		page = a.page.Get()
 	}
-	if page == pageStart || page == pageWorkspace {
+	if page == pageStart || page == pageWorkspace || page == pageProject && a.session == nil {
 		page = a.home()
 	}
 	a.loading.Set("")
@@ -157,8 +158,12 @@ func (a *App) home() string {
 
 func (a *App) show(page string) {
 	a.page.Set(page)
+	if page != pageSettings {
+		a.keyForm.forget()
+	}
 	first := map[string]string{
-		pageStart: openButton, pageCreate: exportField, pageWorkspace: searchField, pageSettings: "settings-back",
+		pageStart: openButton, pageCreate: exportField, pageWorkspace: searchField, pageSettings: keyField,
+		pageProject: "project-export",
 	}[page]
 	if page == pageWorkspace && a.view.Get().Pending {
 		first = restoreButton
@@ -213,8 +218,9 @@ func (a *App) adopt(n int, w *workspace.Workspace, created string) bool {
 	before := a.current()
 	if err := a.leave(consent{}); err != nil {
 		a.finish(n, pageWorkspace, func() {
-			a.askLeave(&leaveQuestion{session: before, name: filepath.Base(before.root), err: err, created: created,
-				purpose: purpose{open: root}})
+			q := newLeaveQuestion(before, err, purpose{open: root})
+			q.created = created
+			a.askLeave(q)
 		})
 		return drop()
 	}
@@ -227,6 +233,7 @@ func (a *App) adopt(n int, w *workspace.Workspace, created string) bool {
 	}
 	a.session = s
 	a.mu.Unlock()
+	w.SetTranslator(a.translator()) // The key can have changed while the project was opened.
 	a.watching.Set("")
 	a.scanning.Set("")
 	a.outside.Set(false)

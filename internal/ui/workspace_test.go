@@ -799,7 +799,7 @@ func TestInfoGoes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, x := project(t, small)
-			x.key("e", ctrl)
+			a.info.Set("a note")
 			x.waitOn("info")
 			do(a, x)
 			if x.on("info") {
