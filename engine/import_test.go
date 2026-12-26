@@ -1,0 +1,147 @@
+package engine
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// importEnglish imports a project whose only translation file is en.json with
+// the given content. A nil content leaves the file missing.
+func importEnglish(t *testing.T, content []byte) (KeyLangMap, error) {
+	t.Helper()
+	root := t.TempDir()
+	if content != nil {
+		if err := os.WriteFile(filepath.Join(root, "en.json"), content, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ImportTranslations(&Project{LocationPath: root, ExportDir: ".", ManagedLanguages: []Lang{"en"}})
+}
+
+func TestImportTranslationValues(t *testing.T) {
+	plural := Translation{OneValue: "apple", OtherValue: "apples", IsPlural: true}
+	tests := []struct {
+		name, content string
+		want          Translation
+	}{
+		{"string", `{"n":"hello"}`, Translation{OneValue: "hello"}},
+		{"lowercase forms", `{"n":{"one":"apple","other":"apples"}}`, plural},
+		{"capitalised forms", `{"n":{"One":"apple","Other":"apples"}}`, plural},
+		{"other only", `{"n":{"other":"d"}}`, Translation{OtherValue: "d", IsPlural: true}},
+		{
+			"more forms", `{"n":{"one":"a","few":"b","many":"c","other":"d"}}`,
+			Translation{OneValue: "a", OtherValue: "d", IsPlural: true, Extra: map[string]string{"few": "b", "many": "c"}},
+		},
+		{
+			"names kept as written", `{"n":{"ZERO":"z","Two":""}}`,
+			Translation{IsPlural: true, Extra: map[string]string{"ZERO": "z", "Two": ""}},
+		},
+		{"byte order mark", "\uFEFF" + `{"n":"hello"}`, Translation{OneValue: "hello"}},
+		{"last duplicate key wins", `{"n":"first","n":"last"}`, Translation{OneValue: "last"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			data, err := importEnglish(t, []byte(test.content))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := test.want
+			want.Key, want.Lang = "n", "en"
+			if got := data["n"]["en"]; !reflect.DeepEqual(got, want) {
+				t.Fatalf("translation = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+func TestImportRejectsInvalidValues(t *testing.T) {
+	values := map[string]string{
+		"number":              `3`,
+		"boolean":             `true`,
+		"array":               `["a"]`,
+		"null":                `null`,
+		"empty object":        `{}`,
+		"number form":         `{"one":1}`,
+		"null form":           `{"one":"a","few":null}`,
+		"unknown form":        `{"lots":"x"}`,
+		"form written twice":  `{"One":"a","one":"b"}`,
+		"other written twice": `{"other":"a","OTHER":"b"}`,
+	}
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		t.Run(name, func(t *testing.T) {
+			_, err := importEnglish(t, []byte(`{"ok":"fine","bad_key":`+values[name]+`}`))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, part := range []string{"en.json", `"bad_key"`} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q does not name %s", err, part)
+				}
+			}
+		})
+	}
+}
+
+func TestImportNamesFileAndLineOfBrokenJSON(t *testing.T) {
+	tests := map[string]struct {
+		content, line string
+	}{
+		"syntax":              {"{\n\t\"a\": \"b\",\n\t\"c\" \"d\"\n}\n", "line 3"},
+		"newline in a string": {"{\n\t\"a\": \"b\n}\n", "line 2"},
+		"truncated":           {"\uFEFF{\n\t\"a\": \"b\",", "line 2"},
+		"not an object":       {"\n[\"a\"]", "line 2"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := importEnglish(t, []byte(test.content))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, part := range []string{"en.json", test.line} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q does not name %s", err, part)
+				}
+			}
+		})
+	}
+}
+
+func TestImportEmptyOrMissingFile(t *testing.T) {
+	tests := map[string][]byte{
+		"missing":             nil,
+		"empty":               {},
+		"byte order mark":     []byte("\uFEFF"),
+		"whitespace":          []byte(" \r\n\t\n"),
+		"mark and whitespace": []byte("\uFEFF\n"),
+	}
+	for name, content := range tests {
+		t.Run(name, func(t *testing.T) {
+			data, err := importEnglish(t, content)
+			if err != nil || len(data) != 0 {
+				t.Fatalf("data = %v, err = %v, want neither", data, err)
+			}
+		})
+	}
+}
+
+func TestImportNamesUnreadableFile(t *testing.T) {
+	root := t.TempDir()
+	// A folder in place of the file cannot be read, whoever runs the test.
+	if err := os.Mkdir(filepath.Join(root, "en.json"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ImportTranslations(&Project{LocationPath: root, ExportDir: ".", ManagedLanguages: []Lang{"en"}})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, part := range []string{"en.json", "try again"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("error %q does not say %s", err, part)
+		}
+	}
+}

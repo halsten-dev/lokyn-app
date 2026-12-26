@@ -78,7 +78,7 @@ func TestReconcileVariablesPreservesTranslationsAndFillsLanguages(t *testing.T) 
 	if len(data) != 4 || data["pending"]["en"].OneValue != "Waiting" || data["pending"]["fr"].Lang != "fr" || !data["items"]["fr"].IsPlural || data["items"]["fr"].Key != "items" {
 		t.Fatalf("bad reconciliation: %+v", data)
 	}
-	if existing["pending"]["en"] != before || len(existing) != 2 {
+	if !reflect.DeepEqual(existing["pending"]["en"], before) || len(existing) != 2 {
 		t.Fatal("mutated existing data")
 	}
 	if project.DormantVariableCount(vars) != 1 || len(project.VarsKeysLink["disappeared"]) != 1 {

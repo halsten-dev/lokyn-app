@@ -121,6 +121,9 @@ type Translation struct {
 	OneValue   string
 	OtherValue string
 	IsPlural   bool
+	// Extra holds the plural forms other than one and other, under the names
+	// written in the file so they can be written back unchanged.
+	Extra map[string]string
 }
 
 type TranslationData struct {
