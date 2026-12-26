@@ -238,10 +238,11 @@ func (a *App) onKey(ui *fluidui.UI, key fluidui.Key, mods fluidui.Modifiers) boo
 		return false
 	}
 	switch key = fluidui.Key(strings.ToLower(string(key))); {
+	case inTextField(ui) && (key == fluidui.KeyZ || key == fluidui.KeyY):
+		// The field has an undo of its own. That of the app could change something else.
+		a.tellNoUndo(ui, key == fluidui.KeyY || mods.Shift)
+		return false
 	case key == fluidui.KeyZ:
-		if inTextField(ui) {
-			return false // The field has its own undo.
-		}
 		if mods.Shift {
 			a.redo()
 		} else {
@@ -274,8 +275,28 @@ func inTextField(ui *fluidui.UI) bool {
 	return ok && (w.Kind == fluidui.InputKind || w.Kind == fluidui.TextareaKind)
 }
 
+// tellNoUndo says why the shortcut does nothing if the field has nothing to undo, and
+// where the undo of the project is.
+func (a *App) tellNoUndo(ui *fluidui.UI, redo bool) {
+	command, can := fluidui.EditUndo, a.view.Get().CanUndo
+	text, elsewhere := lokyn.L("There is nothing to undo."), lokyn.L("This field has nothing to undo. Use the Undo button to take back the last change in the project.")
+	if redo {
+		command, can = fluidui.EditRedo, a.view.Get().CanRedo
+		text, elsewhere = lokyn.L("There is nothing to redo."), lokyn.L("This field has nothing to redo. Use the Redo button to repeat the last change in the project.")
+	}
+	switch {
+	case ui.CurrentEditTarget().Supports(command):
+		a.info.Set("")
+	case can:
+		a.info.Set(elsewhere)
+	default:
+		a.info.Set(text)
+	}
+}
+
 func (a *App) undo() {
 	if s := a.current(); s != nil {
+		a.info.Set("")
 		a.problem.Set("")
 		s.ws.Undo()
 	}
@@ -286,6 +307,7 @@ func (a *App) redo() {
 	if s == nil {
 		return
 	}
+	a.info.Set("")
 	a.problem.Set("")
 	if err := s.ws.Redo(); err != nil {
 		a.fail(err)

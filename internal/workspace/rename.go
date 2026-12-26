@@ -134,7 +134,7 @@ func (w *Workspace) DismissRename(old, new engine.Key) {
 			w.dismissed = make(map[renamePair]bool)
 		}
 		w.dismissed[pair] = true
-		w.renames = nil
+		w.forgetRenames()
 		return true, nil
 	})
 }

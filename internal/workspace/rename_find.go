@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"cmp"
+	"maps"
 	"runtime"
 	"slices"
 	"sync"
@@ -48,20 +49,58 @@ type renameKey struct {
 // Renames returns the likely renames, sorted by the old key, with each key in one at
 // most. There are none after an incomplete scan, since the old keys may be in a file
 // that could not be read. Nothing is renamed until the user confirms it.
+//
+// Comparing many keys takes long, so nothing waits for it: it uses copies, and starts
+// again if an edit or a scan has made its result outdated.
 func (w *Workspace) Renames() []Rename {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	var all []Rename
-	for _, pair := range w.renamePairs() {
-		all = append(all, Rename{Old: pair.old, New: pair.new, Uncertain: w.usages().undecided > 0})
+	for {
+		w.mu.Lock()
+		next := w.nextRenames()
+		if next == nil {
+			var all []Rename
+			for _, pair := range w.renames.pairs {
+				all = append(all, Rename{Old: pair.old, New: pair.new, Uncertain: w.usages().undecided > 0})
+			}
+			w.mu.Unlock()
+			return all
+		}
+		search, round := w.renameSearch(next.old, next.new), w.renameRound
+		w.mu.Unlock()
+
+		if w.matching != nil {
+			w.matching()
+		}
+		next.pairs = search.match()
+
+		w.mu.Lock()
+		if w.renameRound == round {
+			w.renames = next // It fits these keys. The next turn checks whether they are still the ones.
+		}
+		w.mu.Unlock()
 	}
-	return all
 }
 
+// renamePairs is for operations that hold the lock and need the renames now.
 func (w *Workspace) renamePairs() []renamePair {
+	if next := w.nextRenames(); next != nil {
+		next.pairs = w.renameSearch(next.old, next.new).match()
+		w.renames = next
+	}
+	return w.renames.pairs
+}
+
+// forgetRenames is to be called when places or dismissed changes.
+func (w *Workspace) forgetRenames() {
+	w.renames = nil
+	w.renameRound++
+}
+
+// nextRenames returns the keys to compare, without the pairs, or nil if w.renames is up
+// to date.
+func (w *Workspace) nextRenames() *renames {
 	x := w.keyIndex()
 	if w.renames != nil && w.renames.index == x {
-		return w.renames.pairs
+		return nil
 	}
 	next := &renames{index: x}
 	for _, row := range x.rows {
@@ -74,11 +113,9 @@ func (w *Workspace) renamePairs() []renamePair {
 	}
 	if w.renames != nil && slices.Equal(w.renames.old, next.old) && slices.Equal(w.renames.new, next.new) {
 		w.renames.index = x
-		return w.renames.pairs
+		return nil
 	}
-	next.pairs = w.matchRenames(next.old, next.new)
-	w.renames = next
-	return next.pairs
+	return next
 }
 
 // canRenameFrom reports whether a key has text to move and is certainly unused.
@@ -156,8 +193,27 @@ func (b *bestMatch) merge(other bestMatch) {
 	}
 }
 
-// matchRenames returns the pairs whose keys are each other's best match.
-func (w *Workspace) matchRenames(old, new []renameKey) []renamePair {
+// renameSearch is what match needs, apart from the workspace.
+type renameSearch struct {
+	old, new []renameKey
+	// replacements holds, for each old key, the indexes of the new ones that took its
+	// place, one list for each place.
+	replacements [][][]int
+	dismissed    map[renamePair]bool
+}
+
+func (w *Workspace) renameSearch(old, new []renameKey) renameSearch {
+	s := renameSearch{old: old, new: new, replacements: make([][][]int, len(old)), dismissed: maps.Clone(w.dismissed)}
+	finder := w.places.replacementsAmong(new)
+	for i, key := range old {
+		s.replacements[i] = finder.of(key.key)
+	}
+	return s
+}
+
+// match returns the pairs whose keys are each other's best match.
+func (s renameSearch) match() []renamePair {
+	old, new, replacements := s.old, s.new, s.replacements
 	symbols := make(alphabet)
 	oldWords, allWords := make([]int, len(old)), 0
 	for i, key := range old {
@@ -169,10 +225,8 @@ func (w *Workspace) matchRenames(old, new []renameKey) []renamePair {
 		texts[j] = symbols.encode(string(key.key))
 		allRunes += len(texts[j])
 	}
-	replacements, replacedWork := make([][][]int, len(old)), 0
-	finder := w.places.replacementsAmong(new)
-	for i, key := range old {
-		replacements[i] = finder.of(key.key)
+	replacedWork := 0
+	for i := range old {
 		for _, list := range replacements[i] {
 			for _, j := range list {
 				replacedWork += oldWords[i] * len(texts[j])
@@ -208,13 +262,13 @@ func (w *Workspace) matchRenames(old, new []renameKey) []renamePair {
 			// A pair that is worse than the best of both keys changes nothing.
 			useful := max(minimum, min(bestNew[i].score, best[j].score))
 			score := from.similarity(texts[j], useful)
-			if score >= useful && !w.dismissed[renamePair{old[i].key, to.key}] {
+			if score >= useful && !s.dismissed[renamePair{old[i].key, to.key}] {
 				bestNew[i].offer(j, score, replaced[j])
 				best[j].offer(i, score, replaced[j])
 			}
 		}
 	}
-	// On all processors, since the user interface may wait for this.
+	// On all processors, since renamePairs holds the lock meanwhile.
 	var (
 		workers sync.WaitGroup
 		merging sync.Mutex

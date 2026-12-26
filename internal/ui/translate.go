@@ -130,12 +130,21 @@ func (a *App) translateMissing() {
 	if !ok {
 		return
 	}
-	n := s.ws.Counts().Missing
+	n := 0
+	for _, row := range s.ws.Keys(workspace.FilterMissing, "") {
+		if !row.Unused {
+			n++
+		}
+	}
+	missing := lokyn.L("No key that the code uses lacks a text.")
+	if n > 0 {
+		missing = fmt.Sprintf(lokyn.P("%d keys lack a text. DeepL translates them from the main language.", n), n)
+	}
 	t := &a.translation
 	t.title.Set(lokyn.L("Translate missing texts?"))
-	t.text.Set(fmt.Sprintf(lokyn.P("%d keys lack a text. DeepL translates them from the main language.", n), n) + " " +
+	t.text.Set(missing + " " +
 		lokyn.L("Replace also translates the texts again that you have already. Unused keys are left out."))
-	t.canKeep.Set(true)
+	t.canKeep.Set(n > 0)
 	t.start = func(replace bool) {
 		a.translate(s, func(ctx context.Context) (workspace.TranslateResult, error) {
 			return s.ws.TranslateMissing(ctx, replace, func(done, total int) { t.progress.Set(progress{done, total}) })

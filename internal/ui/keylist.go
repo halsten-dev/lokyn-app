@@ -48,15 +48,19 @@ func oneLine(key string) string {
 	return strings.Join(strings.Fields(key), " ")
 }
 
-// shownKeys is what the list shows, and what for. It belongs to refresh.
+// shownKeys is what the list shows, and what for. It belongs to showKeys.
 type shownKeys struct {
 	session        *session
 	filter, search string
 	rows           []keyRow
 }
 
-// showKeys brings the list up to date. It is called by refresh.
+// showKeys brings the list up to date. It takes some milliseconds with many keys, so
+// mostly refresh calls it. The UI thread only does if it needs the rows of a search that
+// was typed just now.
 func (a *App) showKeys(s *session) {
+	a.listing.Lock()
+	defer a.listing.Unlock()
 	next := shownKeys{session: s, filter: a.filter.Get(), search: a.search.Get()}
 	if filter, ok := keyFilters[next.filter]; ok {
 		found := s.ws.Keys(filter, next.search)
@@ -80,7 +84,7 @@ func (a *App) showKeys(s *session) {
 		a.rows.Set(next.rows)
 	}
 	a.noRows.Set(noRowsText(next))
-	if !same || a.toReveal.Swap(false) {
+	if asked := a.toReveal.Swap(false); asked || !same {
 		a.post(a.revealSelected)
 	}
 }
@@ -193,6 +197,9 @@ func (a *App) revealSelected(ui *fluidui.UI) {
 // enterList moves the focus from the search field to the list, on the selected key or
 // else the first.
 func (a *App) enterList() {
+	if s := a.current(); s != nil {
+		a.showKeys(s)
+	}
 	rows := a.rows.Get()
 	if len(rows) == 0 {
 		return
@@ -227,6 +234,9 @@ func (a *App) find(ui *fluidui.UI) {
 
 // nextMissing selects the next key in the list that lacks a text, and goes to it.
 func (a *App) nextMissing() {
+	if s := a.current(); s != nil {
+		a.showKeys(s)
+	}
 	rows := a.rows.Get()
 	chosen := a.selected.Get()
 	from := -1
@@ -238,7 +248,6 @@ func (a *App) nextMissing() {
 		if !next.Missing || chosen.On && next.Key == chosen.Key {
 			continue
 		}
-		a.info.Set("")
 		a.post(func(ui *fluidui.UI) {
 			a.selected.Set(selection{next.Key, true})
 			a.showDetail(ui)

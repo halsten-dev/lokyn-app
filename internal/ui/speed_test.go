@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
+
+	"github.com/halsten-dev/lokyn-app/engine"
+	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
 // Typing, filtering and moving stay smooth with 10,000 keys.
@@ -89,4 +92,55 @@ func TestSpeed(t *testing.T) {
 		}
 		frame()
 	})
+}
+
+// Looking for renames among many keys takes long, and typing does not wait for it.
+func TestTypingDuringRenames(t *testing.T) {
+	const count = 1900
+	var code strings.Builder
+	code.WriteString("package a\n\nimport \"github.com/halsten-dev/lokyn\"\n\nfunc f() {\n")
+	var old []string
+	for i := range count {
+		fmt.Fprintf(&code, "\tlokyn.L(\"A new text of the program, number %d\")\n", i*7919)
+		old = append(old, fmt.Sprintf(`"Some other sentence that went away, %d": "x"`, i*7907))
+	}
+	code.WriteString("}\n")
+	a, x := project(t, files{"a.go": code.String(), "tr/en.json": "{" + strings.Join(old, ",") + "}"})
+	x.wait(func() bool { return len(a.rows.Get()) == 2*count })
+	s := a.current()
+
+	limit := 30 * time.Millisecond
+	if raceEnabled {
+		limit *= 20
+	}
+	best, alone := time.Hour, time.Duration(0)
+	for i := range 8 {
+		// The first text of a new key: it is no candidate any more.
+		key := engine.Key(fmt.Sprintf("A new text of the program, number %d", i*7919))
+		must(t, s.ws.SetText(key, "fr", workspace.FormOne, "a"))
+		done := make(chan time.Duration)
+		go func() {
+			start := time.Now()
+			a.refresh(s)
+			done <- time.Since(start)
+		}()
+		worst := time.Duration(0)
+		for typing := true; typing; {
+			select {
+			case took := <-done:
+				alone = max(alone, took)
+				typing = false
+			default:
+				start := time.Now()
+				must(t, s.ws.SetText(key, "fr", workspace.FormOne, fmt.Sprint("a", start.UnixNano())))
+				worst = max(worst, time.Since(start))
+				time.Sleep(time.Millisecond)
+			}
+		}
+		best = min(best, worst)
+	}
+	t.Logf("the longest wait of a letter: %v, during a refresh of up to %v", best.Round(10*time.Microsecond), alone.Round(time.Millisecond))
+	if best > limit {
+		t.Errorf("a letter waits %v, want under %v", best, limit)
+	}
 }

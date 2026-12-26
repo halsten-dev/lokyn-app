@@ -720,3 +720,113 @@ func TestWorkspaceInASmallWindow(t *testing.T) {
 	x.reach("text:fr:one")
 	x.reach(searchField)
 }
+
+// The list may not show the search yet when the user goes on.
+func TestListRightAfterSearch(t *testing.T) {
+	for name, press := range map[string]struct {
+		key  fluidui.Key
+		mods fluidui.Modifiers
+	}{"down": {fluidui.KeyDown, plain}, "next missing": {fluidui.KeyEnter, ctrl}} {
+		t.Run(name, func(t *testing.T) {
+			a, x := project(t, small)
+			x.click(searchField)
+			a.refreshing.Lock() // As if it took long.
+			x.ui.TextInput("cherr")
+			x.key(press.key, press.mods)
+			x.settle()
+			chosen, focused, names := a.selected.Get().Key, x.ui.Focused(), x.names()
+			a.refreshing.Unlock()
+			if chosen != "cherry" || focused == searchField || focused == "" || !slices.Equal(names, []string{"cherry"}) {
+				t.Errorf("selected %q, focus %q, list %q", chosen, focused, names)
+			}
+		})
+	}
+}
+
+// The list only scrolls to a key when it is asked to.
+func TestRevealOnce(t *testing.T) {
+	var statements []string
+	for i := range 200 {
+		statements = append(statements, fmt.Sprintf(`lokyn.L("key %03d")`, i))
+	}
+	for name, before := range map[string]func(a *App){
+		"same list":      func(*App) {},
+		"another filter": func(a *App) { a.filter.Set(filterUnused) },
+		"another search": func(a *App) { a.search.Set("nothing like it") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, x := project(t, files{"a.go": calls(statements...)})
+			// Without the loop there is one refresh at a time.
+			s := a.current()
+			s.stop()
+			before(a)
+			a.refresh(s)
+			x.settle()
+			a.reveal("key 150")
+			a.refresh(s)
+			x.settle()
+			if !slices.Contains(x.names(), "key 150") {
+				t.Fatalf("the list shows %q", x.names())
+			}
+			must(t, x.ui.ScrollTo(keyList, 0, 0))
+			a.refresh(s)
+			x.settle()
+			if !slices.Contains(x.names(), "key 000") {
+				t.Errorf("the list scrolled to %q", x.names())
+			}
+		})
+	}
+}
+
+func TestInfoGoes(t *testing.T) {
+	for name, do := range map[string]func(a *App, x *harness){
+		"selection": func(_ *App, x *harness) { x.pick("apple") },
+		"filter":    func(_ *App, x *harness) { x.filter("Missing") },
+		"search":    func(_ *App, x *harness) { x.click(searchField); x.typeText("a") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, x := project(t, small)
+			x.key("e", ctrl)
+			x.waitOn("info")
+			do(a, x)
+			if x.on("info") {
+				t.Error("the note stays")
+			}
+		})
+	}
+}
+
+// The question counts what the job will translate.
+func TestQuestionLeavesUnusedOut(t *testing.T) {
+	a, x := project(t, files{"a.go": calls(`lokyn.L("apple")`), "tr/en.json": `{"old": "Old"}`})
+	if n := a.current().ws.Counts().Missing; n != 2 {
+		t.Fatalf("%d missing", n)
+	}
+	x.key("t", ctrlShift)
+	x.waitOn("translate-replace")
+	if text := a.translation.text.Get(); !strings.HasPrefix(text, "1 keys lack a text.") {
+		t.Errorf("the question is %q", text)
+	}
+	x.click("translate-cancel")
+	x.wait(func() bool { return !a.translation.ask.Get() })
+	for _, lang := range []engine.Lang{"en", "fr"} {
+		must(t, a.current().ws.SetText("apple", lang, workspace.FormOne, "x"))
+	}
+	x.key("t", ctrlShift)
+	x.waitOn("translate-replace")
+	if text := a.translation.text.Get(); !strings.HasPrefix(text, "No key that the code uses lacks a text.") {
+		t.Errorf("the question is %q", text)
+	}
+	if x.on("translate-keep") {
+		t.Error("keeping would do nothing")
+	}
+}
+
+// A narrow window can cut the name of a filter, but not its count.
+func TestFilterCountComesFirst(t *testing.T) {
+	for _, option := range filterOptions([]filterRow{{filterMissing, "Übersetzung fehlt", 36}}) {
+		if option.Label != "36 · Übersetzung fehlt" || option.Value != filterMissing {
+			t.Errorf("option %+v", option)
+		}
+	}
+}

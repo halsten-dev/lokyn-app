@@ -64,11 +64,13 @@ type Workspace struct {
 	// translating is true while a translation job runs.
 	translating bool
 	history
-	used      *usages  // Use usages().
-	index     *index   // Use keyIndex(). To be cleared when onDisk or project changes.
-	renames   *renames // Use renamePairs(). To be cleared when places or dismissed changes.
-	listeners []*func()
-	draft     draftKeeper
+	used        *usages  // Use usages().
+	index       *index   // Use keyIndex(). To be cleared when onDisk or project changes.
+	renames     *renames // Use renamePairs() or Renames(). See forgetRenames.
+	renameRound int      // Counts the calls of forgetRenames.
+	listeners   []*func()
+	matching    func() // Called by tests, while the keys are compared for renames.
+	draft       draftKeeper
 }
 
 // Open opens the project of a folder and scans its code. It writes nothing.
@@ -301,7 +303,7 @@ func (w *Workspace) rescan(ctx context.Context) error {
 		return fmt.Errorf("scanning %s: %w; check the folder and scan again", w.project.LocationPath, err)
 	}
 	if w.places.add(&result) {
-		w.renames = nil
+		w.forgetRenames()
 	}
 	w.found, w.sources = &result, sources
 	for _, v := range result.Vars {

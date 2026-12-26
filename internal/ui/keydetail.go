@@ -15,8 +15,8 @@ import (
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
-// keyDetail is the selected key with its text fields. The fields are made again only if
-// a key has others than the one before.
+// keyDetail is the selected key with its text fields. Each key gets new ones: with the
+// widget, the undo history of a field would go on to the next key.
 type keyDetail struct {
 	session   *session
 	key       selection // The key that is shown.
@@ -24,6 +24,7 @@ type keyDetail struct {
 	languages []*languageView
 	building  bool        // The focus leaves a field for a moment, not by the user.
 	last      engine.Lang // The language of the field that had the focus last.
+	composing bool        // An input method shows text in a field that is not in it yet.
 
 	shown, isProblem, keyIsText *fluidui.Property[bool]
 	title, state, problem, uses *fluidui.Property[string]
@@ -50,7 +51,7 @@ type textField struct {
 	text *fluidui.Property[string]
 	// behind means that the field shows an older text than the workspace has.
 	behind   bool
-	touched  bool                      // The user has typed since they came to the field.
+	touched  bool                      // The user has typed or composed since they came to the field.
 	other    *fluidui.Property[string] // The text from elsewhere.
 	hasOther *fluidui.Property[bool]
 }
@@ -108,6 +109,9 @@ func (a *App) showDetail(ui *fluidui.UI) {
 	switched := s != d.session || chosen != d.key || !ok
 	if switched && d.field(ui.Focused()) != nil {
 		ui.Blur() // Its text would stay otherwise.
+	}
+	if !switched && d.composing && shapeOf(k.Translations) != d.shape {
+		return // Other fields would end the composition. Its end shows them.
 	}
 	d.session, d.key = s, chosen
 	d.shown.Set(ok)
@@ -212,6 +216,14 @@ func (a *App) onFieldEvent(e fluidui.Event) {
 	switch e.Type {
 	case fluidui.Focus:
 		d.last, f.touched = f.lang, false
+	case fluidui.CompositionChange:
+		c, _ := e.Value.(fluidui.TextComposition)
+		d.composing = c.Text != ""
+		if d.composing {
+			f.touched = true
+		} else {
+			a.post(a.showDetail) // It may have waited.
+		}
 	case fluidui.Blur:
 		if f.behind {
 			f.behind = false
@@ -226,18 +238,24 @@ const (
 	fieldsForm = "fields-form"
 )
 
-// arrange makes the fields for these translations, unless they are there already. A
-// field that the user is in goes on as it is.
-func (a *App) arrange(ui *fluidui.UI, translations []engine.Translation, switched bool) {
-	d := &a.detail
+// shapeOf tells which fields the translations need.
+func shapeOf(translations []engine.Translation) string {
 	shape := ""
 	for _, t := range translations {
 		shape += fmt.Sprintf("%s %v,", t.Lang, t.IsPlural)
 	}
-	if shape == d.shape {
+	return shape
+}
+
+// arrange makes the fields for these translations, unless this key has them already. A
+// field that the user is in goes on as it is.
+func (a *App) arrange(ui *fluidui.UI, translations []engine.Translation, switched bool) {
+	d := &a.detail
+	shape := shapeOf(translations)
+	if shape == d.shape && !switched {
 		return
 	}
-	d.building = true
+	d.building, d.composing = true, false
 	defer func() { d.building = false }()
 
 	focused := ui.Focused()

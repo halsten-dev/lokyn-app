@@ -392,6 +392,40 @@ func TestRenamesAreNotComputedAgain(t *testing.T) {
 	requireRenames(t, w)
 }
 
+// Comparing many keys takes long, so edits go on meanwhile. A result for keys, places or
+// dismissals of before is not used.
+func TestRenamesDuringAnEdit(t *testing.T) {
+	const another = "Another long text of the app"
+	for name, test := range map[string]struct {
+		edit func(w *Workspace, root string)
+		want []string
+	}{
+		"nothing":     {func(*Workspace, string) {}, []string{typo + " > " + corrected}},
+		"an old text": {func(w *Workspace, _ string) { must(t, w.SetText(typo, "en", FormOne, "")) }, nil},
+		"dismissed":   {func(w *Workspace, _ string) { w.DismissRename(typo, corrected) }, nil},
+		"other code":  {func(w *Workspace, root string) { write(t, root, files{"a.go": source(calls(another))}); rescan(t, w) }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, root := openTypo(t, source(calls(corrected, "other")))
+			w.forgetRenames()
+			times := 0
+			w.matching = func() {
+				if times++; times == 1 {
+					test.edit(w, root)
+				}
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); w.Renames() }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the edit waits for the comparison")
+			}
+			requireRenames(t, w, test.want...)
+		})
+	}
+}
+
 func TestRenameSpeed(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	words := strings.Fields("the file document could not be saved again check folder export because it was moved from with any key")
@@ -557,7 +591,7 @@ func TestRenameMatches(t *testing.T) {
 				want = append(want, renamePair{old[i].key, new[j].key})
 			}
 		}
-		if got := w.matchRenames(old, new); !slices.Equal(got, want) {
+		if got := w.renameSearch(old, new).match(); !slices.Equal(got, want) {
 			t.Fatalf("matches = %q, want %q, for %v and %v", got, want, old, new)
 		}
 		total += len(want)

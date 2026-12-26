@@ -90,15 +90,17 @@ func (a *App) filterPanel() fluidui.Element {
 }
 
 func (a *App) filterChoice() fluidui.Element {
-	options := fluidui.Computed(a.filters, func(rows []filterRow) []fluidui.SelectOption {
-		all := make([]fluidui.SelectOption, len(rows))
-		for i, r := range rows {
-			all[i] = fluidui.SelectOption{Value: r.ID, Label: fmt.Sprintf("%s (%d)", r.Label, r.Count)}
-		}
-		return all
-	})
 	return fluidui.Select().ID(filterSelect).AccessibleName(lokyn.L("Filters")).
-		BindOptions(options).BindValue(a.filter).Fluid()
+		BindOptions(fluidui.Computed(a.filters, filterOptions)).BindValue(a.filter).Fluid()
+}
+
+// filterOptions has the count first, where a long name in a narrow window cannot hide it.
+func filterOptions(rows []filterRow) []fluidui.SelectOption {
+	options := make([]fluidui.SelectOption, len(rows))
+	for i, r := range rows {
+		options[i] = fluidui.SelectOption{Value: r.ID, Label: fmt.Sprintf("%d · %s", r.Count, r.Label)}
+	}
+	return options
 }
 
 // laterPanel stands for the views that do not exist yet.

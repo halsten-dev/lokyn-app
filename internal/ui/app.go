@@ -72,9 +72,10 @@ type App struct {
 	rows           *fluidui.Property[[]keyRow]
 	noRows         *fluidui.Property[string] // Why there are none, or empty.
 	info           *fluidui.Property[string] // What the last action did not do, or empty.
-	shown          shownKeys                 // Guarded by refreshing.
-	toReveal       atomic.Bool               // The list has to scroll to the selected key.
-	detail         keyDetail                 // Belongs to the UI thread, except its properties.
+	listing        sync.Mutex                // Guards shown.
+	shown          shownKeys
+	toReveal       atomic.Bool // The list has to scroll to the selected key.
+	detail         keyDetail   // Belongs to the UI thread, except its properties.
 	askSingular    *fluidui.Property[bool]
 	newKey         newKeyForm
 	translation    translation
@@ -142,9 +143,10 @@ func New(c Config) *App {
 			s.touch()
 		}
 	}
-	a.filter.Watch(func(string) { show() })
-	a.search.Watch(func(string) { show() })
+	a.filter.Watch(func(string) { a.info.Set(""); show() })
+	a.search.Watch(func(string) { a.info.Set(""); show() })
 	a.selected.Watch(func(selection) {
+		a.info.Set("")
 		show()
 		a.post(a.showDetail)
 	})
