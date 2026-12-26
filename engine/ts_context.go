@@ -83,7 +83,7 @@ type headerTracker struct {
 
 // objectWords are followed by an object, pattern or type rather than a block.
 var objectWords = wordSet("return case yield await typeof void delete throw in of " +
-	"const let var import export default extends as satisfies")
+	"const let var import export default extends as satisfies readonly")
 
 // continuationWords never end nor start a statement, even at a line break.
 var continuationWords = wordSet("extends implements instanceof in of is as satisfies from")

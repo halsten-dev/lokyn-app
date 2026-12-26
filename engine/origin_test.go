@@ -100,6 +100,7 @@ func TestTSOrigin(t *testing.T) {
 		{"const { a, b: s = { c: 1 }, ...d } = x(); t(s);", []string{"const {a, b: s = {c: 1},...d} = x()"}},
 		{"const [a, [s]] = x(); t(s);", []string{"const [a, [s]] = x()"}},
 		{"const { s: a } = x(); t(s);", nil},
+		{"const p: readonly { a: string }[] = x(); t(p);", []string{"const p: readonly {a: string}[] = x()"}},
 		{"for (const s of a) { g(); t(s); }", []string{"const s of a"}},
 		{"for (const s of a) t(s);", []string{"const s of a"}},
 		{"const s = x(); for (const s of a) g(s); t(s);", []string{"const s = x()"}},

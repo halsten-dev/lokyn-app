@@ -182,6 +182,7 @@ func TestTSContext(t *testing.T) {
 		// Braces and semicolons inside a header do not start it over.
 		{"function Row({ id }: Props) { t(x); }", []string{"function Row({id}: Props)"}},
 		{"function f(): { a: string } { t(x); }", []string{"function f(): {a: string}"}},
+		{"const v: readonly { a: string }[] = f((x) => { t(x); });", []string{"const v: readonly {a: string}[] = f((x) =>"}},
 		{"const s = `${a.map((x) => { return t(x); })}`;", []string{"const s = `${a.map((x) =>"}},
 	} {
 		requireContext(t, "a.ts", tc.source, tc.want...)
@@ -272,6 +273,9 @@ func TestTSContextIsStable(t *testing.T) {
 	requireSameContext(t, "a.ts",
 		"function f(p: { a: () => void; b: Map<C, D>; c: E }) { t(x); }",
 		"function f(p: {\n  a: () => void\n  b: Map<C, D>\n  c: E\n}) {\n  t(x)\n}")
+	requireSameContext(t, "a.ts",
+		"const v: readonly { a: string; b: C }[] = f((x) => { t(x); });",
+		"const v: readonly {\n  a: string\n  b: C\n}[] = f((x) => {\n  t(x)\n})")
 	requireSameContext(t, "a.ts", "const f = () => a() ? t(x) : 1;", "const f = () => (a() ? t(x) : 1);")
 	requireSameContext(t, "a.ts",
 		"function f() { return a.find((v) => v.b) && c(() => { t(x); }); }",
