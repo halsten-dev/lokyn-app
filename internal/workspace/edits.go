@@ -65,6 +65,13 @@ func (w *Workspace) SetText(k engine.Key, l engine.Lang, f Form, text string) er
 	})
 }
 
+func (w *Workspace) mainLanguage() (engine.Lang, error) {
+	if len(w.project.ManagedLanguages) == 0 {
+		return "", errors.New("the project has no language; add one in the project settings")
+	}
+	return w.project.ManagedLanguages[0], nil
+}
+
 // UseKeyAsText copies the key into the main language. A plural's other form is
 // kept if it has text.
 func (w *Workspace) UseKeyAsText(k engine.Key) error {
@@ -73,11 +80,12 @@ func (w *Workspace) UseKeyAsText(k engine.Key) error {
 		if err != nil {
 			return false, err
 		}
-		if len(w.project.ManagedLanguages) == 0 {
-			return false, errors.New("the project has no language; add one in the project settings")
+		main, err := w.mainLanguage()
+		if err != nil {
+			return false, err
 		}
 		e := w.current.keys[k]
-		old := translation(k, w.project.ManagedLanguages[0], e, row.Plural)
+		old := translation(k, main, e, row.Plural)
 		t := old
 		t.OneValue = string(k)
 		if t.IsPlural && t.OtherValue == "" {

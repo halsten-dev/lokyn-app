@@ -50,6 +50,8 @@ type Workspace struct {
 	places keyPlaces
 	// dismissed holds the renames that the user does not want.
 	dismissed map[renamePair]bool
+	// translating is true while a translation job runs.
+	translating bool
 	history
 	used      *usages  // Use usages().
 	index     *index   // Use keyIndex(). To be cleared when onDisk or project changes.
