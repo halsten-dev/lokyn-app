@@ -3,6 +3,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -40,8 +41,12 @@ func (r ExportReport) NeedsConfirmation() bool {
 	return len(r.Unresolved)+len(r.Review)+len(r.Problems)+len(r.NoOne)+len(r.EmptyManual)+len(r.LeftOut)+len(r.Broken)+len(r.ChangedOnDisk) > 0
 }
 
-// sameAs reports whether the user would have to confirm the same. The files are not
-// compared: the export does that when it replaces them.
+// Same reports whether a user who has confirmed r has confirmed other too.
+func (r ExportReport) Same(other ExportReport) bool {
+	return r.sameAs(other) && maps.Equal(r.disk, other.disk)
+}
+
+// sameAs is Same but for the files, which an export compares when it replaces them.
 func (r ExportReport) sameAs(other ExportReport) bool {
 	return reflect.DeepEqual(r.Unresolved, other.Unresolved) && reflect.DeepEqual(r.Review, other.Review) &&
 		slices.Equal(r.Problems, other.Problems) && slices.Equal(r.NoOne, other.NoOne) &&

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/halsten-dev/lokyn-app/engine"
@@ -412,7 +413,11 @@ func (w *Workspace) DiscardDraft() error {
 var removeFile = os.Remove // Replaced by tests, to do something meanwhile.
 
 func removeDraft(path string) error {
-	if err := removeFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	err := removeFile(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) { // Its folder is none any more.
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("removing the recovery draft: %w; delete the file", err)
 	}
 	return nil

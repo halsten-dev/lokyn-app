@@ -28,6 +28,11 @@ type Unexported struct {
 // None reports whether there is nothing to lose.
 func (u Unexported) None() bool { return !u.Dirty && len(u.LeftOut) == 0 }
 
+// Same reports whether no edit was made between the two moments.
+func (u Unexported) Same(other Unexported) bool {
+	return u.state == other.state && u.leftOut == other.leftOut
+}
+
 // Unexported tells what would be lost by dropping the edits now.
 func (w *Workspace) Unexported() Unexported {
 	w.mu.Lock()
@@ -67,16 +72,17 @@ func (w *Workspace) ReloadSeen(seen Unexported) error {
 // CloseDiscarding closes and gives up the edits with their draft, if they are still those
 // that the user agreed to lose. After any error, ErrEditsChanged for example, the project
 // is still open and the edits are there. A draft that an earlier session left stays, as
-// long as the user has not decided about it, and so does one that cannot be read.
-func (w *Workspace) CloseDiscarding(seen Unexported) error {
-	err := w.closeDiscarding(seen)
+// long as the user has not decided about it, and so does one that cannot be read. If
+// keepDraft is true, the draft of these edits stays too, for when it cannot be removed.
+func (w *Workspace) CloseDiscarding(seen Unexported, keepDraft bool) error {
+	err := w.closeDiscarding(seen, keepDraft)
 	if err != nil {
 		w.notify()
 	}
 	return err
 }
 
-func (w *Workspace) closeDiscarding(seen Unexported) error {
+func (w *Workspace) closeDiscarding(seen Unexported, keepDraft bool) error {
 	d := &w.draft
 	d.working.Lock()
 	defer d.working.Unlock()
@@ -88,7 +94,7 @@ func (w *Workspace) closeDiscarding(seen Unexported) error {
 	if err := w.stillSeen(seen); err != nil {
 		return err
 	}
-	if d.path == "" || d.blocked || d.pending != nil {
+	if keepDraft || d.path == "" || d.blocked || d.pending != nil {
 		w.close()
 		return nil
 	}

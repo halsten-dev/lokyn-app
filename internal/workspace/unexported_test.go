@@ -136,11 +136,11 @@ func TestDropOnlyWhatWasSeen(t *testing.T) {
 	})
 	t.Run("close", func(t *testing.T) {
 		w, seen := setup(t)
-		requireError(t, w.CloseDiscarding(seen), ErrEditsChanged)
+		requireError(t, w.CloseDiscarding(seen, false), ErrEditsChanged)
 		requireTexts(t, w, "a", "en=seen fr=later")
 		flush(t, w) // They are still protected.
 		requireDraft(t, w, true)
-		must(t, w.CloseDiscarding(w.Unexported()))
+		must(t, w.CloseDiscarding(w.Unexported(), false))
 		requireDraft(t, w, false)
 		must(t, w.Close()) // It is closed already.
 		requireDraft(t, w, false)
@@ -153,7 +153,7 @@ func TestDropOnlyWhatWasSeen(t *testing.T) {
 			return os.Remove(path)
 		}
 		defer func() { removeFile = os.Remove }()
-		requireError(t, w.CloseDiscarding(seen), ErrEditsChanged)
+		requireError(t, w.CloseDiscarding(seen, false), ErrEditsChanged)
 		removeFile = os.Remove
 		flush(t, w)
 		requireDraft(t, w, true)
@@ -163,18 +163,17 @@ func TestDropOnlyWhatWasSeen(t *testing.T) {
 		w, _ := setup(t)
 		must(t, os.Remove(w.draft.path))
 		must(t, os.MkdirAll(filepath.Join(w.draft.path, "x"), 0o700))
-		if err := w.CloseDiscarding(w.Unexported()); err == nil || !strings.Contains(err.Error(), w.draft.path) {
+		if err := w.CloseDiscarding(w.Unexported(), false); err == nil || !strings.Contains(err.Error(), w.draft.path) {
 			t.Errorf("error = %v", err)
 		}
-		requireTexts(t, w, "a", "en=seen fr=later") // Still open.
-		must(t, os.RemoveAll(w.draft.path))
-		must(t, w.CloseDiscarding(w.Unexported()))
+		requireTexts(t, w, "a", "en=seen fr=later")      // Still open.
+		must(t, w.CloseDiscarding(w.Unexported(), true)) // The user knows by now.
 	})
 	t.Run("an undecided draft stays", func(t *testing.T) {
 		w, _ := setup(t)
 		again := crash(t, w)
 		must(t, again.SetText("a", "fr", FormOne, "other"))
-		must(t, again.CloseDiscarding(again.Unexported()))
+		must(t, again.CloseDiscarding(again.Unexported(), false))
 		requireDraft(t, again, true)
 	})
 }
