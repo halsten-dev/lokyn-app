@@ -259,3 +259,17 @@ func readProjectFile(t *testing.T, root string) []byte {
 	}
 	return content
 }
+
+func TestProjectNewReportsEveryProblem(t *testing.T) {
+	_, err := ProjectNew(t.TempDir(), "", nil)
+	if !errors.Is(err, ErrExportDir) || !errors.Is(err, ErrNoLanguage) {
+		t.Errorf("error %v lacks the folder or the languages", err)
+	}
+	for language, twice := range map[string]bool{"english!": false, "EN": true} {
+		_, err := ProjectNew(t.TempDir(), "tr", []string{"en", language})
+		var problem *LanguageError
+		if !errors.As(err, &problem) || problem.Language != language || problem.Twice != twice {
+			t.Errorf("%s: error %v", language, err)
+		}
+	}
+}

@@ -44,17 +44,15 @@ func DiscoverKeys(path string) (DiscoveredKeys, DiscoveredVars, error) {
 }
 
 // ProjectNew creates a project for the folder path and returns it. exportPath is
-// relative to that folder, and the first language is the main one.
+// relative to that folder, and the first language is the main one. It reads and writes
+// no files. The error holds everything that is wrong: ErrExportDir, and ErrNoLanguage
+// or a LanguageError.
 func ProjectNew(path, exportPath string, languages []string) (Project, error) {
 	root, err := filepath.Abs(path)
 	if err != nil {
 		return Project{}, err
 	}
-	export, err := validExportDir(exportPath)
-	if err != nil {
-		return Project{}, err
-	}
-	langs, err := validLanguages(languages)
+	export, langs, err := validSettings(exportPath, languages)
 	if err != nil {
 		return Project{}, err
 	}
