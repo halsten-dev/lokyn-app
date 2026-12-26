@@ -8,12 +8,18 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 )
 
 // pluralForms are the CLDR plural categories.
 var pluralForms = []string{"zero", "one", "two", "few", "many", "other"}
+
+func translationFilePath(project *Project, lang Lang) string {
+	return filepath.Join(project.LocationPath, project.ExportDir, fmt.Sprintf("%s.json", lang))
+}
 
 // importTranslationFile reads the translation file of one language. It accepts
 // what the Lokyn library accepts, except the values that the library would read
@@ -119,6 +125,10 @@ func jsonError(file string, content []byte, err error) error {
 		offset = syntax.Offset
 	case errors.As(err, &mismatch):
 		offset = mismatch.Offset
+		// The decoder would otherwise name the Go type it was reading into.
+		if mismatch.Type.Kind() == reflect.Map {
+			err = errors.New("the file must hold an object of keys")
+		}
 	}
 
 	if offset > 0 {
@@ -148,4 +158,76 @@ func importAllTranslationFiles(project Project) (LangKeyMap, error) {
 
 	return langKeyMap, nil
 
+}
+
+// translationFileContent gives the bytes of a translation file, in the format of
+// LokynCLI so that an export makes no unrelated diff.
+func translationFileContent(translations map[Key]Translation) []byte {
+	var content bytes.Buffer
+	separator := ""
+
+	content.WriteString("{")
+
+	// Sorted keys keep exports stable.
+	for _, key := range slices.Sorted(maps.Keys(translations)) {
+		t := translations[key]
+		value := ""
+		if t.IsPlural {
+			value = pluralContent(t)
+		} else if t.OneValue != "" {
+			value = jsonString(t.OneValue)
+		}
+		if value == "" {
+			continue
+		}
+
+		fmt.Fprintf(&content, "%s\n\t%s: %s", separator, jsonString(string(key)), value)
+		separator = ","
+	}
+
+	if separator != "" {
+		content.WriteString("\n")
+	}
+	content.WriteString("}\n")
+
+	return content.Bytes()
+}
+
+// pluralContent gives the object of a plural entry, or nothing if no form has
+// text. LokynCLI always writes "Other" beside "One", even empty.
+func pluralContent(t Translation) string {
+	var members []string
+	hasText := t.OneValue != "" || t.OtherValue != ""
+	add := func(name, text string) {
+		members = append(members, fmt.Sprintf("\n\t\t%s: %s", jsonString(name), jsonString(text)))
+	}
+
+	if t.OneValue != "" {
+		add("One", t.OneValue)
+	}
+	if hasText {
+		add("Other", t.OtherValue)
+	}
+	// In the order of the plural categories, under the names of the file.
+	names := slices.Sorted(maps.Keys(t.Extra))
+	for _, form := range pluralForms {
+		for _, name := range names {
+			if strings.ToLower(name) == form {
+				add(name, t.Extra[name])
+				hasText = hasText || t.Extra[name] != ""
+			}
+		}
+	}
+
+	if !hasText {
+		return ""
+	}
+	return "{" + strings.Join(members, ",") + "\n\t}"
+}
+
+// jsonString escapes a text as LokynCLI does, including "<", ">" and "&".
+func jsonString(text string) string {
+	// A string never fails to marshal.
+	content, _ := json.Marshal(text)
+	return string(content)
 }

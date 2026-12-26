@@ -205,7 +205,7 @@ func TestProjectSaveFailureCleansTemporaryFile(t *testing.T) {
 	if err != nil || string(content) != "unchanged" {
 		t.Fatalf("previous file damaged: %q err=%v", content, err)
 	}
-	leftovers, err := filepath.Glob(filepath.Join(root, ".lokyn-project-*"))
+	leftovers, err := filepath.Glob(filepath.Join(root, ".lokyn-tmp-*"))
 	if err != nil || len(leftovers) != 0 {
 		t.Fatalf("temporary files left behind: %v err=%v", leftovers, err)
 	}

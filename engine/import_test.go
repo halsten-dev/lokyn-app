@@ -145,3 +145,22 @@ func TestImportNamesUnreadableFile(t *testing.T) {
 		}
 	}
 }
+
+func TestImportTranslationFileNotAnObject(t *testing.T) {
+	for _, content := range []string{`[]`, `"hello"`, `3`, `true`} {
+		_, err := importEnglish(t, []byte(content))
+		if err == nil || !strings.Contains(err.Error(), "en.json") || !strings.Contains(err.Error(), "must hold an object of keys") {
+			t.Fatalf("%s: err = %v", content, err)
+		}
+		if strings.Contains(err.Error(), "map[string]") {
+			t.Fatalf("%s: internal type in message: %v", content, err)
+		}
+	}
+}
+
+func TestImportTranslationFileNull(t *testing.T) {
+	data, err := importEnglish(t, []byte("null\n"))
+	if err != nil || len(data) != 0 {
+		t.Fatalf("data = %v, err = %v", data, err)
+	}
+}

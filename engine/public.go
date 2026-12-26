@@ -1,15 +1,12 @@
 package engine
 
 import (
-	"bytes"
-	"encoding/json"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 )
 
 // This file only contains the public API of the engine package.
@@ -100,75 +97,42 @@ func ImportTranslations(project *Project) (KeyLangMap, error) {
 	return keyLangMap, nil
 }
 
+// ExportAllTranslations writes the translation file of every managed language,
+// all of them or none.
 func ExportAllTranslations(project *Project, data KeyLangMap) error {
-	var err error
-	var content bytes.Buffer
-	var filePath string
-	var count int
-
 	exportData := ConvertKeyLangMap(data)
 
-	for _, l := range project.ManagedLanguages {
-		filePath = path.Join(project.LocationPath, project.ExportDir, fmt.Sprintf("%s.json", l))
-		err = os.Remove(filePath)
-
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-
-		content.Reset()
-
-		content.WriteString("{")
-
-		count = 0
-
-		// Sorted keys keep exports stable, so a round-trip makes no unrelated diff.
-		translations := exportData[l]
-		for _, k := range slices.Sorted(maps.Keys(translations)) {
-			t := translations[k]
-			if t.OneValue == "" {
-				continue
-			}
-
-			if count > 0 {
-				content.WriteString(",")
-			}
-
-			content.WriteString("\n\t")
-
-			// Marshal each key/value through encoding/json so quotes, backslashes,
-			// newlines, etc. in a translation are escaped. Interpolating them raw
-			// produced invalid JSON (e.g. a value containing " broke the file).
-			// json.Marshal of a string never errors, so the errors are ignored.
-			keyJSON, _ := json.Marshal(string(k))
-
-			if t.IsPlural {
-				oneJSON, _ := json.Marshal(t.OneValue)
-				otherJSON, _ := json.Marshal(t.OtherValue)
-				content.WriteString(fmt.Sprintf("%s: {\n\t\t\"One\": %s,\n\t\t\"Other\": %s\n\t}",
-					keyJSON, oneJSON, otherJSON))
-			} else {
-				valueJSON, _ := json.Marshal(t.OneValue)
-				content.WriteString(fmt.Sprintf(`%s: %s`, keyJSON, valueJSON))
-			}
-
-			count++
-		}
-
-		if count > 0 {
-			content.WriteString("\n")
-		}
-
-		content.WriteString("}\n")
-
-		err = os.WriteFile(filePath, content.Bytes(), 0777)
-
-		if err != nil {
-			return err
-		}
+	files := make([]fileContent, 0, len(project.ManagedLanguages))
+	for _, lang := range project.ManagedLanguages {
+		files = append(files, fileContent{translationFilePath(project, lang), translationFileContent(exportData[lang])})
 	}
 
-	return nil
+	return writeFiles(files)
+}
+
+// Stamp hashes the project file and the translation files, by absolute path, to
+// tell whether they changed on disk. A missing file has no entry.
+func Stamp(project *Project) (map[string][32]byte, error) {
+	paths := []string{filepath.Join(project.LocationPath, PROJECT_DIR_NAME, PROJECT_FILE_NAME)}
+	for _, lang := range project.ManagedLanguages {
+		paths = append(paths, translationFilePath(project, lang))
+	}
+
+	stamp := make(map[string][32]byte, len(paths))
+	for _, file := range paths {
+		file, err := filepath.Abs(file)
+		if err != nil {
+			return nil, err
+		}
+		content, err := os.ReadFile(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w; check the file and try again", file, err)
+		}
+		stamp[file] = sha256.Sum256(content)
+	}
+
+	return stamp, nil
 }
