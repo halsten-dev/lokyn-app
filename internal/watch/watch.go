@@ -24,6 +24,9 @@ type Kind int
 const (
 	Sources      Kind = iota // Code that a scan reads.
 	ProjectFiles             // The JSON files in the extra folders.
+	// Incomplete is told once, when a new folder cannot be watched, mostly for the
+	// system's limit. From then on some changes are only noticed when the user rescans.
+	Incomplete
 )
 
 // quiet is how long no file may change before it is told, since one save or one branch
@@ -39,6 +42,11 @@ const quiet = 400 * time.Millisecond
 // so it must not be called from on, nor while something that on waits for is held, or
 // it never returns. It can be called several times.
 func Start(root string, extra []string, on func(Kind)) (stop func(), err error) {
+	return startWith(root, extra, on, (*fsnotify.Watcher).Add)
+}
+
+// startWith lets tests refuse to watch a folder.
+func startWith(root string, extra []string, on func(Kind), add func(*fsnotify.Watcher, string) error) (stop func(), err error) {
 	failed := func(err error) (func(), error) {
 		return nil, fmt.Errorf("watching %s: %w; changes are only noticed when you rescan", root, err)
 	}
@@ -56,7 +64,7 @@ func Start(root string, extra []string, on func(Kind)) (stop func(), err error) 
 		return failed(err)
 	}
 	w := &watcher{
-		files: files, root: real, on: on,
+		files: files, root: real, on: on, addTo: add,
 		watched: make(map[string]bool), due: make(map[Kind]bool),
 		events: make(chan fsnotify.Event), done: make(chan struct{}),
 	}
@@ -92,6 +100,7 @@ type watcher struct {
 	root  string
 	extra []string
 	on    func(Kind)
+	addTo func(*fsnotify.Watcher, string) error
 
 	events  chan fsnotify.Event // From files, through queue.
 	done    chan struct{}
@@ -101,6 +110,7 @@ type watcher struct {
 	// These belong to run.
 	watched map[string]bool // Folders. What is in them is watched, but not below.
 	due     map[Kind]bool
+	partial bool // Incomplete was told, or is due.
 }
 
 func (w *watcher) stop() {
@@ -155,7 +165,7 @@ func (w *watcher) run() {
 		case event := <-w.events:
 			changed = w.handle(event)
 		case <-timer.C:
-			for _, kind := range []Kind{Sources, ProjectFiles} {
+			for _, kind := range []Kind{Sources, ProjectFiles, Incomplete} {
 				if !w.due[kind] {
 					continue
 				}
@@ -181,7 +191,7 @@ func (w *watcher) handle(event fsnotify.Event) bool {
 	if event == overflow {
 		// Anything can have changed, folders as well.
 		w.forget(w.root)
-		_ = w.addAll()
+		w.check(w.addAll())
 		w.due[Sources], w.due[ProjectFiles] = true, true
 		return true
 	}
@@ -200,15 +210,15 @@ func (w *watcher) handle(event fsnotify.Event) bool {
 	}
 	leads := w.leadsToExtra(path)
 	if event.Has(fsnotify.Create) {
-		// If the limit is reached now, the folder is not watched. The change itself is
-		// still told.
 		if info, err := os.Lstat(path); err == nil && info.IsDir() && w.inSources(path) {
-			if found, _ := w.addSources(path); found {
+			found, err := w.addSources(path)
+			if found {
 				mark(Sources)
 			}
+			changed = w.check(err) || changed
 		}
 		if leads {
-			_ = w.addExtra()
+			changed = w.check(w.addExtra()) || changed
 		}
 	}
 	if leads && !event.Has(fsnotify.Write) {
@@ -223,6 +233,15 @@ func (w *watcher) handle(event fsnotify.Event) bool {
 	return changed
 }
 
+// check has it told that a folder could not be watched. It reports whether that is new.
+func (w *watcher) check(err error) bool {
+	if err == nil || w.partial {
+		return false
+	}
+	w.partial, w.due[Incomplete] = true, true
+	return true
+}
+
 func (w *watcher) addAll() error {
 	if _, err := w.addSources(w.root); err != nil {
 		return err
@@ -235,7 +254,7 @@ func (w *watcher) add(folder string) error {
 	if w.watched[folder] {
 		return nil
 	}
-	err := w.files.Add(folder)
+	err := w.addTo(w.files, folder)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return nil
 	}

@@ -2,8 +2,10 @@ package workspace
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/halsten-dev/lokyn-app/engine"
 )
@@ -20,11 +22,13 @@ type keyEdit struct {
 	// RenamedFrom is the key whose texts moved to this one. Loaded then tells what
 	// the rename alone would have made of them, and Texts has all of them.
 	RenamedFrom *engine.Key `json:",omitempty"`
-	Removed     bool        `json:",omitempty"`
-	Created     bool        `json:",omitempty"` // By hand.
-	LoadedKind  keyKind     `json:",omitempty"`
-	Kind        keyKind     `json:",omitempty"`
-	Texts       []textEdit  `json:",omitempty"`
+	// Removed is a key that is not there any more. One that the code uses always is:
+	// its texts were emptied, for example by undoing what an export wrote.
+	Removed    bool       `json:",omitempty"`
+	Created    bool       `json:",omitempty"` // By hand.
+	LoadedKind keyKind    `json:",omitempty"`
+	Kind       keyKind    `json:",omitempty"`
+	Texts      []textEdit `json:",omitempty"`
 }
 
 // textEdit is the translation of a key before and after. Both can be nil.
@@ -61,8 +65,8 @@ func sameLink(a, b *decision) bool {
 	return slices.Equal(a.Keys, b.Keys) && a.Ignored == b.Ignored
 }
 
-// diff returns the edits that lead from base to next.
-func diff(base, next *state, langs []engine.Lang) edits {
+// diff returns the edits that lead from base to next. used has the keys in use.
+func diff(base, next *state, langs []engine.Lang, used map[engine.Key]*usage) edits {
 	var e edits
 	origins := make(map[engine.Key]*engine.Key)
 	for _, key := range slices.Sorted(maps.Keys(next.keys)) {
@@ -79,7 +83,7 @@ func diff(base, next *state, langs []engine.Lang) edits {
 		if before == after {
 			continue
 		}
-		edit := keyEdit{Key: key, RenamedFrom: origins[key], Removed: after == nil}
+		edit := keyEdit{Key: key, RenamedFrom: origins[key], Removed: after == nil && used[key] == nil}
 		if before != nil {
 			edit.LoadedKind = before.kind
 		}
@@ -122,6 +126,26 @@ func diff(base, next *state, langs []engine.Lang) edits {
 	return e
 }
 
+func (e edits) with(other edits) edits {
+	return edits{slices.Concat(e.Keys, other.Keys), slices.Concat(e.Links, other.Links)}
+}
+
+// names lists the keys and expressions for a message.
+func (e edits) names() string {
+	var names []string
+	for _, edit := range e.Keys {
+		name := fmt.Sprintf("key %q", edit.Key)
+		if edit.RenamedFrom != nil {
+			name = fmt.Sprintf("rename of %q to %q", *edit.RenamedFrom, edit.Key)
+		}
+		names = append(names, name)
+	}
+	for _, edit := range e.Links {
+		names = append(names, "link of "+string(edit.Var))
+	}
+	return strings.Join(names, ", ")
+}
+
 func (e edits) empty() bool { return len(e.Keys) == 0 && len(e.Links) == 0 }
 
 // renameSince returns the key of base that key was renamed from, if any. Keys that it
@@ -140,8 +164,9 @@ func (s *state) renameSince(base *state, key engine.Key) (engine.Key, bool) {
 
 // apply makes the edits on top of the current state, in several undo steps if there
 // are renames or removals, whose rules apply again when they are repeated. A rename
-// or removal that those rules forbid by now is left out, but no text is.
-func (w *Workspace) apply(e edits) {
+// or removal that those rules forbid by now is left out, but no text is. The result
+// has what was left out.
+func (w *Workspace) apply(e edits) (left edits) {
 	langs := w.project.ManagedLanguages
 	alone := make(map[engine.Key]bool) // Keys whose rename was left out.
 	for _, edit := range e.Keys {
@@ -153,10 +178,14 @@ func (w *Workspace) apply(e edits) {
 			w.commitRename(w.current.renamed(pair, langs), pair)
 		} else {
 			alone[edit.Key] = true
+			if ok { // Else the old key is gone anyway.
+				left.Keys = append(left.Keys, edit)
+			}
 		}
 	}
 
-	next := &state{keys: maps.Clone(w.current.keys), links: w.current.links.with(e.Links)}
+	next := &state{keys: maps.Clone(w.current.keys)}
+	next.links, left.Links = w.current.links.with(e.Links)
 	for _, edit := range e.Keys {
 		if !edit.Removed {
 			next.keys[edit.Key] = edit.applyTo(next.keys[edit.Key], alone[edit.Key])
@@ -166,21 +195,27 @@ func (w *Workspace) apply(e edits) {
 		// Else an expression that gets the ID of one that is gone could be settled.
 		next.links = next.links.withoutStale(w.found.Vars)
 	}
-	if !diff(w.current, next, langs).empty() {
+	if !diff(w.current, next, langs, nil).empty() {
 		w.commit(next)
 	}
 
 	next = &state{keys: maps.Clone(w.current.keys), links: w.current.links}
 	var removed []engine.Key
 	for _, edit := range e.Keys {
-		if edit.Removed && edit.sameAsLoaded(w.current.keys[edit.Key], langs) && w.checkRemoval([]engine.Key{edit.Key}) == nil {
+		if _, _, ok := w.row(edit.Key); !edit.Removed || !ok || next.keys[edit.Key] == nil {
+			continue
+		}
+		if edit.sameAsLoaded(next.keys[edit.Key], langs) && w.checkRemoval([]engine.Key{edit.Key}) == nil {
 			delete(next.keys, edit.Key)
 			removed = append(removed, edit.Key)
+		} else {
+			left.Keys = append(left.Keys, edit)
 		}
 	}
 	if len(removed) > 0 {
 		w.commitRemoval(next, removed)
 	}
+	return left
 }
 
 // applyTo returns the entry of the key, which may be nil, with the edit. If alone is
@@ -229,14 +264,17 @@ func (k keyEdit) sameAsLoaded(e *entry, langs []engine.Lang) bool {
 }
 
 // with returns l with the edits. A decision that was removed stays if it is not the
-// one from before.
-func (l *links) with(all []linkEdit) *links {
+// one from before, and is returned as well.
+func (l *links) with(all []linkEdit) (next *links, left []linkEdit) {
 	if len(all) == 0 {
-		return l
+		return l, nil
 	}
-	next := &links{keys: maps.Clone(l.keys), ignored: maps.Clone(l.ignored), fingerprints: maps.Clone(l.fingerprints)}
+	next = &links{keys: maps.Clone(l.keys), ignored: maps.Clone(l.ignored), fingerprints: maps.Clone(l.fingerprints)}
 	for _, edit := range all {
 		if edit.Link == nil && !sameLink(edit.Loaded, l.decision(edit.Var)) {
+			if l.has(edit.Var) {
+				left = append(left, edit)
+			}
 			continue
 		}
 		delete(next.keys, edit.Var)
@@ -255,5 +293,5 @@ func (l *links) with(all []linkEdit) *links {
 			next.fingerprints[edit.Var] = edit.Link.Fingerprint
 		}
 	}
-	return next
+	return next, left
 }

@@ -146,7 +146,7 @@ func TestDraftOverChangedFiles(t *testing.T) {
 	if info, _ := again.Draft(); !info.FilesChanged {
 		t.Error("the change of the files is not told")
 	}
-	must(t, again.RestoreDraft())
+	requireError(t, again.RestoreDraft(), ErrDraftIncomplete) // For the key "stays".
 	requireTexts(t, again, "a", "en=mine fr=out")
 	requireTexts(t, again, "b", "en=out fr=")
 	requireTexts(t, again, "p", "en=out/mine fr=/")
@@ -197,7 +197,7 @@ func TestDraftOfARename(t *testing.T) {
 		w, root := setup(t)
 		write(t, root, files{"a.go": source(calls(typo))})
 		again := crash(t, w)
-		must(t, again.RestoreDraft())
+		requireError(t, again.RestoreDraft(), ErrDraftIncomplete)
 		requireTexts(t, again, corrected, "en=mine fr=Fait")
 		requireTexts(t, again, typo, "en="+typo+" fr=Fait")
 	})
@@ -205,7 +205,7 @@ func TestDraftOfARename(t *testing.T) {
 		w, root := setup(t)
 		write(t, root, files{"tr/fr.json": `{"` + typo + `": "Fait", "` + corrected + `": "out"}`})
 		again := crash(t, w)
-		must(t, again.RestoreDraft())
+		requireError(t, again.RestoreDraft(), ErrDraftIncomplete)
 		requireTexts(t, again, corrected, "en=mine fr=out")
 		requireTexts(t, again, typo, "en="+typo+" fr=Fait")
 	})
@@ -251,7 +251,7 @@ func TestDraftsThatCannotBeUsed(t *testing.T) {
 			t.Errorf("%q: error = %v", content, err)
 		}
 		must(t, w.SetText("a", "en", FormOne, "A"))
-		must(t, w.Close())
+		_ = w.Close()
 		return w
 	}
 	for _, corrupt := range []string{"{", "", "[]", "{}", `{"Version": 1, "Keys": 3}`} {
@@ -404,4 +404,112 @@ func TestFilesConcurrentUse(t *testing.T) {
 	if want, got := texts(t, w, "a"), texts(t, open(t, root), "a"); got != want {
 		t.Errorf("exported %q, want %q", got, want)
 	}
+}
+
+func TestDraftOfAnUndoneExport(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a"))})
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	must(t, w.Export(false))
+	w.Undo()
+	again := crash(t, w)
+	must(t, again.RestoreDraft())
+	requireTexts(t, again, "a", "en= fr=")
+	requireDirty(t, again, true)
+	flush(t, again)
+	requireDraft(t, again, true)
+	must(t, again.Export(false))
+	requireFile(t, root, "tr/en.json", "{}\n")
+}
+
+func TestDiscardedDraftStaysAway(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a"), `lokyn.L(x)`)})
+	link(t, root, "x", "a")
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	must(t, w.DiscardDraft())
+	links := w.current.links
+	write(t, root, files{"a.go": source(calls("a"))})
+	rescan(t, w)
+	if w.current.links == links {
+		t.Fatal("the scan dropped no fingerprint")
+	}
+	flush(t, w)
+	requireDraft(t, w, false)
+	// An edit and back is a new edit.
+	w.Undo()
+	must(t, w.Redo())
+	flush(t, w)
+	requireDraft(t, w, true)
+	must(t, w.DiscardDraft())
+	must(t, w.UpdateProject("tr", []string{"en", "fr", "de"})) // Not an edit either.
+	must(t, w.Close())
+	requireDraft(t, w, false)
+}
+
+func TestCloseWithABlockedDraft(t *testing.T) {
+	root, dir := newProject(t, files{"a.go": source(calls("a"))}), t.TempDir()
+	path := openDraft(t, root, dir).draft.path
+	must(t, os.WriteFile(path, []byte(`{"Version": 2}`), 0o600))
+	must(t, openDraft(t, root, dir).Close())
+	w := openDraft(t, root, dir)
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	if err := w.Close(); err == nil || !strings.Contains(err.Error(), "newer version") {
+		t.Errorf("error = %v", err)
+	}
+	w = openDraft(t, root, dir)
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	must(t, w.DiscardDraft()) // The user knows.
+	must(t, w.Close())
+}
+
+// What cannot be applied is reported and stays in the draft.
+func TestDraftThatOnlyPartlyFits(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a", corrected)),
+		"tr/en.json": `{"gone": "G", "changed": "C", "` + typo + `": "T"}`})
+	store(t, root, map[engine.Var]engine.Keys{"dropped": {"a"}})
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	must(t, w.DeleteInactiveLink("dropped"))
+	must(t, w.ConfirmRename(typo, corrected))
+	must(t, w.RemoveUnused([]engine.Key{"gone", "changed"}))
+	flush(t, w)
+
+	store(t, root, map[engine.Var]engine.Keys{"dropped": {"b"}})
+	write(t, root, files{"a.go": source(calls("a", corrected, typo), `lokyn.L(x)`),
+		"tr/en.json": `{"gone": "G", "changed": "out", "` + typo + `": "T"}`})
+	again := crash(t, w)
+	check := func(w *Workspace, want string) {
+		t.Helper()
+		err := w.RestoreDraft()
+		requireError(t, err, ErrDraftIncomplete)
+		for _, name := range []string{`"gone"`, `"changed"`, `"` + typo + `"`, "dropped"} {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("error %q does not name %s", err, name)
+			}
+		}
+		requireTexts(t, w, "a", want)
+		requireTexts(t, w, corrected, "en=T fr=")
+		requireTexts(t, w, "changed", "en=out fr=")
+	}
+	check(again, "en=A fr=")
+	// More edits do not remove those parts from the draft, nor does undoing all.
+	must(t, again.SetText("a", "fr", FormOne, "F"))
+	again = crash(t, again)
+	check(again, "en=A fr=F")
+	for again.Undo() {
+	}
+	requireDirty(t, again, false)
+	again = crash(t, again)
+	requireError(t, again.RestoreDraft(), ErrDraftIncomplete)
+	requireDraft(t, again, true)
+
+	write(t, root, files{"a.go": source(calls("a", corrected))})
+	again = crash(t, again)
+	requireError(t, again.RestoreDraft(), ErrDraftIncomplete)
+	if _, ok := again.Key("gone"); ok {
+		t.Error("a removal that is possible again was not applied")
+	}
+	must(t, again.Export(false))
+	requireDraft(t, again, false)
 }

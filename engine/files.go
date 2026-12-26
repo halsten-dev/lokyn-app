@@ -19,6 +19,9 @@ type ProjectFiles struct {
 	Translations KeyLangMap
 	// Stamps are of the very bytes that were read, so that any later change shows.
 	Stamps Stamps
+	// Present holds the languages with a file that is not blank. A blank one has no
+	// translations, but can also be a file that another program is about to write.
+	Present []Lang
 }
 
 func projectFilePath(project *Project) string {
@@ -32,36 +35,41 @@ func LoadProject(dir string) (ProjectFiles, error) {
 	if err != nil {
 		return ProjectFiles{}, err
 	}
-	translations, stamps, err := LoadTranslations(&project)
+	files, err := LoadTranslations(&project)
 	if err != nil {
 		return ProjectFiles{}, err
 	}
-	stamps[projectFilePath(&project)] = sha256.Sum256(content)
-	return ProjectFiles{project, translations, stamps}, nil
+	files.Stamps[projectFilePath(&project)] = sha256.Sum256(content)
+	return files, nil
 }
 
-// LoadTranslations reads the translation file of every managed language.
-func LoadTranslations(project *Project) (KeyLangMap, Stamps, error) {
+// LoadTranslations reads the translation file of every managed language, but not the
+// project file.
+func LoadTranslations(project *Project) (ProjectFiles, error) {
+	files := ProjectFiles{Project: *project, Stamps: make(Stamps)}
 	byLang := make(LangKeyMap)
-	stamps := make(Stamps)
 	for _, lang := range project.ManagedLanguages {
 		file, err := filepath.Abs(translationFilePath(project, lang))
 		if err != nil {
-			return nil, nil, err
+			return ProjectFiles{}, err
 		}
 		content, err := os.ReadFile(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w; check the file and try again", err)
+			return ProjectFiles{}, fmt.Errorf("%w; check the file and try again", err)
 		}
 		if byLang[lang], err = parseTranslations(file, lang, content); err != nil {
-			return nil, nil, err
+			return ProjectFiles{}, err
 		}
-		stamps[file] = sha256.Sum256(content)
+		if !isBlank(content) {
+			files.Present = append(files.Present, lang)
+		}
+		files.Stamps[file] = sha256.Sum256(content)
 	}
-	return ConvertLangKeyMap(byLang), stamps, nil
+	files.Translations = ConvertLangKeyMap(byLang)
+	return files, nil
 }
 
 // Export writes the project file and the translation file of every managed language

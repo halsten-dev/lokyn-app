@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ func requireLoad(t *testing.T, dir, cliDir string, want Settings) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("loaded %q %q %q, want %q %q %q", got.Language, got.DeepLKey, got.Recent, want.Language, want.DeepLKey, want.Recent)
+		t.Errorf("loaded %q %q %q, want %q %q %q", got.Language, got.DeepLKey.Text(), got.Recent, want.Language, want.DeepLKey.Text(), want.Recent)
 	}
 }
 
@@ -62,7 +63,7 @@ func TestLoadFromTheCLI(t *testing.T) {
 
 	const cli = "language = 'fr'\ndeeplapikey = 'secret:fx'\nother = 1\n"
 	write(t, filepath.Join(cliDir, "lokyn.toml"), cli, 0o644)
-	want := Settings{Language: "fr", DeepLKey: "secret:fx"}
+	want := Settings{Language: "fr", DeepLKey: NewKey("secret:fx")}
 	requireLoad(t, dir, cliDir, want)
 	if _, err := os.Stat(dir); err == nil {
 		t.Error("loading created the settings folder")
@@ -87,14 +88,14 @@ func TestLoadCorruptCLIFile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "lokyn.toml") || strings.Contains(err.Error(), "secret") {
 		t.Errorf("error = %v", err)
 	}
-	if got.Language != "en" || got.DeepLKey != "" {
+	if got.Language != "en" || got.DeepLKey.Text() != "" {
 		t.Errorf("loaded %v", got)
 	}
 }
 
 func TestSave(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "a", "app")
-	want := Settings{Language: "de", DeepLKey: "k\"'\\é", Recent: []string{"/b", `C:\a`}}
+	want := Settings{Language: "de", DeepLKey: NewKey("k\"'\\é"), Recent: []string{"/b", `C:\a`}}
 	if err := Save(dir, want); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestSave(t *testing.T) {
 func TestSaveFails(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	write(t, file, "", 0o600)
-	err := Save(filepath.Join(file, "app"), Settings{DeepLKey: "secret"})
+	err := Save(filepath.Join(file, "app"), Settings{DeepLKey: NewKey("secret")})
 	if err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("error = %v", err)
 	}
@@ -161,13 +162,26 @@ func TestCorruptSettings(t *testing.T) {
 }
 
 func TestKeyIsNotPrinted(t *testing.T) {
-	s := Settings{Language: "en", DeepLKey: "secret", Recent: []string{"/a"}}
+	type nested struct {
+		s Settings
+		p *Settings
+		k Key
+		m map[string]Settings
+	}
+	s := Settings{Language: "en", DeepLKey: NewKey("secret"), Recent: []string{"/a"}}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
-		for _, value := range []any{s, &s, []Settings{s}, struct{ S Settings }{s}} {
+		for _, value := range []any{s, &s, []Settings{s}, struct{ S Settings }{s}, s.DeepLKey, &s.DeepLKey,
+			nested{s, &s, s.DeepLKey, map[string]Settings{"a": s}}, &nested{s: s}} {
 			if got := fmt.Sprintf(verb, value); strings.Contains(got, "secret") || strings.Contains(got, "736563") {
 				t.Errorf("%s prints %s", verb, got)
 			}
 		}
+	}
+	if got, err := json.Marshal(s); err != nil || strings.Contains(string(got), "secret") {
+		t.Errorf("as JSON: %s, %v", got, err)
+	}
+	if got := fmt.Sprint(s, NewKey("")); !strings.Contains(got, "hidden") || !strings.Contains(got, "none") {
+		t.Errorf("printed %s", got)
 	}
 	if got := fmt.Sprint(s); !strings.Contains(got, "/a") {
 		t.Errorf("printed %s", got)

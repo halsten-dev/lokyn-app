@@ -4,9 +4,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 type watching struct {
@@ -227,4 +232,35 @@ func TestFoldersThatComeAndGo(t *testing.T) {
 	w.expectNothing()
 	w.write("last/x.go")
 	w.expect(Sources)
+}
+
+// The limit of watched folders can be reached at any time.
+func TestFolderThatCannotBeWatched(t *testing.T) {
+	root := t.TempDir()
+	kinds := make(chan Kind, 100)
+	var full atomic.Bool
+	stop, err := startWith(root, nil, func(k Kind) { kinds <- k }, func(files *fsnotify.Watcher, folder string) error {
+		if full.Load() {
+			return syscall.ENOSPC
+		}
+		return files.Add(folder)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	full.Store(true)
+	w := &watching{t: t, root: root, kinds: kinds}
+	w.mkdir("a")
+	w.expect(Incomplete)
+	w.mkdir("b")
+	w.write("x.go")
+	w.expect(Sources) // It is told once.
+	w.write("x.go")
+	w.expect(Sources)
+
+	if _, err := startWith(root, nil, func(Kind) {}, func(*fsnotify.Watcher, string) error { return syscall.ENOSPC }); err == nil ||
+		!strings.Contains(err.Error(), "limit") {
+		t.Errorf("error = %v", err)
+	}
 }

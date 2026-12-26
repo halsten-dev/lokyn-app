@@ -22,15 +22,20 @@ func translationFilePath(project *Project, lang Lang) string {
 	return filepath.Join(project.LocationPath, project.ExportDir, fmt.Sprintf("%s.json", lang))
 }
 
+// withoutMark drops the byte order mark that some editors start a file with, which is
+// not JSON.
+func withoutMark(content []byte) []byte { return bytes.TrimPrefix(content, []byte("\uFEFF")) }
+
+func isBlank(content []byte) bool { return len(bytes.Trim(withoutMark(content), " \t\r\n")) == 0 }
+
 // parseTranslations reads the content of a translation file. It accepts what the
 // Lokyn library accepts, except the values that the library would read as no text at
 // all. A blank file holds no translations.
 func parseTranslations(file string, lang Lang, content []byte) (map[Key]Translation, error) {
-	// Some editors start a file with a byte order mark, which is not JSON.
-	content = bytes.TrimPrefix(content, []byte("\uFEFF"))
-	if len(bytes.Trim(content, " \t\r\n")) == 0 {
+	if isBlank(content) {
 		return nil, nil
 	}
+	content = withoutMark(content)
 
 	// The decoder replaces what is not Unicode with U+FFFD, which an export would
 	// then write over the text of the user.

@@ -91,8 +91,8 @@ func ProjectSave(project *Project) error {
 }
 
 func ImportTranslations(project *Project) (KeyLangMap, error) {
-	translations, _, err := LoadTranslations(project)
-	return translations, err
+	files, err := LoadTranslations(project)
+	return files.Translations, err
 }
 
 // ExportAllTranslations writes the translation file of every managed language,

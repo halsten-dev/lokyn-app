@@ -23,6 +23,8 @@ var (
 	ErrNoDraft = errors.New("there is no recovery draft")
 	// ErrDraftPending is in the DraftError while edits are not protected.
 	ErrDraftPending = errors.New("new edits are not saved for recovery until the earlier draft is restored or discarded")
+	// ErrDraftIncomplete names the parts of a draft that could not be restored.
+	ErrDraftIncomplete = errors.New("a part of the draft does not fit the project any more")
 )
 
 const (
@@ -41,6 +43,10 @@ type draftFile struct {
 	// path relative to the project.
 	Files map[string]string
 	edits
+	// Carried holds the texts that the edits were made on but no file holds.
+	Carried engine.KeyLangMap `json:",omitempty"`
+	// Leftover is what could not be restored from the draft before.
+	Leftover edits
 }
 
 // DraftInfo describes the draft of an earlier session.
@@ -67,15 +73,23 @@ type draftKeeper struct {
 	foundErr error // About what was there when the project was opened.
 	writeErr error
 	synced   version // What the file is up to date with.
+	// discarded is the state whose draft the user discarded, until the next edit.
+	discarded *state
+	// leftover is what RestoreDraft could not apply. It stays in the draft until the
+	// user exports or drops the edits.
+	leftover *edits
 }
 
 // version identifies the content of a draft.
 type version struct {
-	current, saved *state
-	links          *links // Scans replace them inside the state.
+	current, saved, base *state
+	links                *links // Scans replace them inside the state.
+	leftover             *edits
 }
 
-func (w *Workspace) version() version { return version{w.current, w.saved, w.current.links} }
+func (w *Workspace) version() version {
+	return version{w.current, w.saved, w.base, w.current.links, w.draft.leftover}
+}
 
 func (d *draftKeeper) stopTimer() {
 	if d.timer != nil {
@@ -185,8 +199,12 @@ func (w *Workspace) fileHashes(stamps engine.Stamps) map[string]string {
 // RestoreDraft applies the draft of an earlier session on top of the current files, as
 // unexported edits that can be undone. Only what the draft touched is replaced. A
 // removal stays out if the key is needed or its texts have changed since, or while
-// removal is locked. The error is ErrNoDraft if there is none, ErrUnexported if there
-// are other edits, and ErrTranslating while a translation runs.
+// removal is locked. Then the error is ErrDraftIncomplete and names what was left out,
+// while the rest is restored; that part stays in the draft until the edits are exported,
+// reloaded or discarded, and is tried again when the draft is next restored.
+//
+// With any other error nothing changes: ErrNoDraft if there is none, ErrUnexported if
+// there are other edits, and ErrTranslating while a translation runs.
 func (w *Workspace) RestoreDraft() error {
 	return w.change(func() (bool, error) {
 		pending := w.draft.pending
@@ -206,17 +224,56 @@ func (w *Workspace) RestoreDraft() error {
 				}
 			}
 		}
-		w.apply(pending.edits)
+		w.carry(pending.Carried)
+		left := w.apply(pending.edits.with(pending.Leftover))
 		// The file stays until the next one replaces it, or removes it if every edit
 		// is in the files already.
 		w.draft.pending, w.draft.synced = nil, version{}
-		return true, nil
+		if left.empty() {
+			return true, nil
+		}
+		w.draft.leftover = &left
+		return true, fmt.Errorf("%w: %s; the rest is restored. Look at these yourself", ErrDraftIncomplete, left.names())
 	})
+}
+
+// carry brings back the texts that came along to a folder without files, for the
+// languages that still have none. They are no edit, so there is no way back to before.
+func (w *Workspace) carry(texts engine.KeyLangMap) {
+	next := &state{keys: maps.Clone(w.saved.keys), links: w.saved.links}
+	carried := false
+	for key, byLang := range texts {
+		for lang, t := range byLang {
+			if slices.Contains(w.project.ManagedLanguages, lang) && !slices.Contains(w.present, lang) {
+				next.keys[key] = next.keys[key].withText(t)
+				carried = true
+			}
+		}
+	}
+	if carried {
+		w.current, w.base, w.undo, w.redo, w.typing = next, next, nil, nil, nil
+	}
+}
+
+// carriedTexts returns the texts of base that saved does not have.
+func carriedTexts(saved, base *state, langs []engine.Lang) engine.KeyLangMap {
+	texts := make(engine.KeyLangMap)
+	for key, e := range base.keys {
+		for _, lang := range langs {
+			if t := e.textIn(lang); t != nil && !sameText(t, saved.keys[key].textIn(lang)) {
+				if texts[key] == nil {
+					texts[key] = make(map[engine.Lang]engine.Translation)
+				}
+				texts[key][lang] = *t
+			}
+		}
+	}
+	return texts
 }
 
 // DiscardDraft removes the draft, be it of an earlier session or of the current edits.
 // Those stay, but have no draft until the next one. A draft of a newer version of the
-// app stays.
+// app stays, but Close then reports no unsaved edits.
 func (w *Workspace) DiscardDraft() error {
 	d := &w.draft
 	err := func() error {
@@ -224,10 +281,12 @@ func (w *Workspace) DiscardDraft() error {
 		defer d.working.Unlock()
 		w.mu.Lock()
 		if d.path == "" || d.blocked {
+			d.discarded = w.current
 			w.mu.Unlock()
 			return nil
 		}
 		d.stopTimer()
+		d.leftover = nil
 		discarded := w.version()
 		w.mu.Unlock()
 
@@ -237,6 +296,7 @@ func (w *Workspace) DiscardDraft() error {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		d.pending, d.synced, d.writeErr = nil, discarded, nil
+		d.discarded = discarded.current
 		return nil
 	}()
 	w.notify()
@@ -253,7 +313,10 @@ func removeDraft(path string) error {
 // scheduleDraft has the draft brought up to date soon if it is not. Called with mu.
 func (w *Workspace) scheduleDraft() {
 	d := &w.draft
-	if d.path == "" || d.closed || d.timer != nil || d.synced == w.version() {
+	if d.discarded != w.current {
+		d.discarded = nil
+	}
+	if d.path == "" || d.closed || d.timer != nil || d.discarded != nil || d.synced == w.version() {
 		return
 	}
 	d.timer = time.AfterFunc(draftDelay, func() {
@@ -276,23 +339,39 @@ func (w *Workspace) syncDraft(background bool) (changed bool, err error) {
 		d.timer = nil // Edits from here on need another one.
 	}
 	now := w.version()
-	if d.path == "" || d.blocked || background && d.closed || d.synced == now {
+	if d.path == "" || background && d.closed || d.discarded == w.current || d.synced == now {
 		w.mu.Unlock()
 		return false, nil
 	}
-	current, saved := *w.current, *w.saved // Scans change the links in the originals.
+	d.discarded = nil
+	if d.blocked {
+		defer w.mu.Unlock()
+		if w.current != w.saved {
+			return false, d.foundErr // DraftError has it already.
+		}
+		return false, nil
+	}
+	current, saved, base := *w.current, *w.saved, *w.base // Scans change the links in the originals.
+	used := w.usages().keys                               // Never changed once it is complete.
 	pending, langs := d.pending != nil, w.project.ManagedLanguages
 	draft := draftFile{Version: draftVersion, Project: d.project, SavedAt: time.Now().UTC(), Files: w.fileHashes(w.stamps)}
 	w.mu.Unlock()
 
-	if now.current != now.saved {
-		draft.edits = diff(&saved, &current, langs)
+	if now.current != now.base {
+		draft.edits = diff(&base, &current, langs, used)
 	}
+	if now.base != now.saved {
+		draft.Carried = carriedTexts(&saved, &base, langs)
+	}
+	if now.leftover != nil {
+		draft.Leftover = *now.leftover
+	}
+	nothing := draft.edits.empty() && len(draft.Carried) == 0 && draft.Leftover.empty()
 	switch {
-	case pending && draft.empty():
+	case pending && nothing:
 	case pending:
 		err = ErrDraftPending
-	case draft.empty():
+	case nothing:
 		err = removeDraft(d.path)
 	default:
 		err = d.write(draft)

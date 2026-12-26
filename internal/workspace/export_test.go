@@ -229,7 +229,7 @@ func TestOutsideLinks(t *testing.T) {
 }
 
 func TestReloadOfBrokenFiles(t *testing.T) {
-	for name, content := range map[string]string{"half": `{"a": "A`, "empty": ""} {
+	for name, content := range map[string]string{"half": `{"a": "A`, "empty": "", "blank": " \n\t", "mark": "\uFEFF\n"} {
 		for _, file := range []string{"tr/en.json", ".lokyn/lokynproj.json"} {
 			t.Run(name+" "+filepath.Base(file), func(t *testing.T) {
 				root := newProject(t, files{"a.go": source(calls("a")), "tr/en.json": `{"a": "A"}`})
@@ -544,4 +544,22 @@ func TestEditsWhileFilesAreWritten(t *testing.T) {
 	}
 	must(t, again.RestoreDraft())
 	requireTexts(t, again, "a", "en=AB fr=")
+}
+
+func TestCheckExportOfKeysMadeByHand(t *testing.T) {
+	w := openFiles(t, files{"a.go": source(calls("used")), "tr/en.json": `{"b": ""}`})
+	for _, key := range []engine.Key{"text", "bare", "Bare2"} {
+		must(t, w.CreateKey(key, false))
+	}
+	must(t, w.SetText("text", "fr", FormOne, "T"))
+	r, err := w.CheckExport()
+	must(t, err)
+	if !slices.Equal(r.EmptyManual, []engine.Key{"bare", "Bare2"}) || !r.NeedsConfirmation() {
+		t.Errorf("report = %+v", r)
+	}
+	write(t, w.root, files{"a.go": source(calls("used", "bare", "Bare2"))}) // Now the code keeps them.
+	rescan(t, w)
+	if r, err = w.CheckExport(); err != nil || len(r.EmptyManual) != 0 {
+		t.Errorf("report = %+v, %v", r, err)
+	}
 }

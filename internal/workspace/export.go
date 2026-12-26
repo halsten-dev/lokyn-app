@@ -13,8 +13,11 @@ type ExportReport struct {
 	// Problems holds the keys whose types disagree, and NoOne the plural ones that
 	// have a text for other but none for one in some language.
 	Problems, NoOne []engine.Key
-	Broken          []engine.BrokenFile
-	Missing         int // How many keys lack a text.
+	// EmptyManual holds the keys made by hand that nothing uses and that have no text.
+	// The files cannot hold them, so they are gone when the project is next opened.
+	EmptyManual []engine.Key
+	Broken      []engine.BrokenFile
+	Missing     int // How many keys lack a text.
 	// ChangedOnDisk holds the files that are not what they were when they were
 	// loaded, relative to the project and slash-separated.
 	ChangedOnDisk []string
@@ -23,7 +26,7 @@ type ExportReport struct {
 // NeedsConfirmation reports whether to ask the user before the export. Missing texts
 // are no reason.
 func (r ExportReport) NeedsConfirmation() bool {
-	return len(r.Unresolved)+len(r.Review)+len(r.Problems)+len(r.NoOne)+len(r.Broken)+len(r.ChangedOnDisk) > 0
+	return len(r.Unresolved)+len(r.Review)+len(r.Problems)+len(r.NoOne)+len(r.EmptyManual)+len(r.Broken)+len(r.ChangedOnDisk) > 0
 }
 
 // CheckExport tells what an export would do now. It writes nothing. If the files
@@ -45,6 +48,9 @@ func (w *Workspace) CheckExport() (ExportReport, error) {
 	for _, row := range w.keyIndex().rows {
 		if row.Problem {
 			r.Problems = append(r.Problems, row.Key)
+		}
+		if e := w.current.keys[row.Key]; e != nil && e.manual && !e.hasText() && w.usages().keys[row.Key] == nil {
+			r.EmptyManual = append(r.EmptyManual, row.Key)
 		}
 		if slices.ContainsFunc(w.project.ManagedLanguages, func(lang engine.Lang) bool {
 			t := w.current.keys[row.Key].textIn(lang)
@@ -125,8 +131,9 @@ func (w *Workspace) Export(overwrite bool) error {
 		}
 
 		w.mu.Lock()
-		w.saved, w.typing = exported, nil
-		w.stamps, w.index = stamps, nil
+		w.saved, w.base, w.typing = exported, exported, nil
+		w.stamps, w.present, w.index = stamps, project.ManagedLanguages, nil
+		w.draft.leftover = nil
 		w.onDisk = make(map[engine.Key]bool)
 		for key, e := range exported.keys {
 			if e.hasText() {

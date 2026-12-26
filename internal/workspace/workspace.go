@@ -51,6 +51,7 @@ type Workspace struct {
 	project engine.Project
 	onDisk  map[engine.Key]bool // The keys of the translation files.
 	stamps  engine.Stamps       // Of the files as they were loaded or written.
+	present []engine.Lang       // The languages that have a file, unless it is blank.
 	found   *engine.ScanResult  // Replaced, never changed.
 	// sources holds the code that found describes, for the files with expressions.
 	sources map[string][]byte
@@ -96,15 +97,15 @@ func Create(dir, exportDir string, langs []string, o Options) (*Workspace, error
 		return nil, fmt.Errorf("%w; check the folder and try again", err)
 	}
 	// Saved last, so that a folder that cannot be opened gets no project.
-	translations, stamps, err := engine.LoadTranslations(&project)
+	files, err := engine.LoadTranslations(&project)
 	if err != nil {
 		return nil, err
 	}
-	w, err := load(engine.ProjectFiles{Project: project, Translations: translations, Stamps: stamps}, o)
+	w, err := load(files, o)
 	if err != nil {
 		return nil, err
 	}
-	saved, err := engine.SaveProjectFile(&project, stamps)
+	saved, err := engine.SaveProjectFile(&project, files.Stamps)
 	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w; check the folder and try again", file, err)
 	}
@@ -143,12 +144,13 @@ func (w *Workspace) adopt(files engine.ProjectFiles) {
 		keys: project.VarsKeysLink, ignored: project.VarsIgnored, fingerprints: project.VarsFingerprint,
 	}})
 	project.VarsKeysLink, project.VarsIgnored, project.VarsFingerprint = nil, nil, nil
-	w.project, w.stamps, w.index = project, files.Stamps, nil
+	w.project, w.stamps, w.present, w.index = project, files.Stamps, files.Present, nil
 }
 
 // Close stops the notifications and the background work. Edits that are not exported
 // are first written to the recovery draft, unless DiscardDraft was called since the
-// last one; the error tells if that failed. A translation job must have ended before.
+// last one; the error tells if they could not be, also because the draft file belongs to
+// a newer version of the app. A translation job must have ended before.
 func (w *Workspace) Close() error {
 	w.mu.Lock()
 	w.listeners = nil

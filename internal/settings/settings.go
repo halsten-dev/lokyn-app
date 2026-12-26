@@ -4,6 +4,7 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,20 +24,49 @@ const (
 	maxRecent       = 10
 )
 
-// Settings holds what the user chose for the app. Printing it hides the DeepL key.
+// Settings holds what the user chose for the app.
 type Settings struct {
-	Language string   `toml:"language"`
-	DeepLKey string   `toml:"deepl_key"`
-	Recent   []string `toml:"recent,omitempty"` // Project folders, the newest first.
+	Language string
+	DeepLKey Key
+	Recent   []string // Project folders, the newest first.
 }
 
-// Format hides the key, whatever the verb.
-func (s Settings) Format(f fmt.State, _ rune) {
-	key := "none"
-	if s.DeepLKey != "" {
-		key = "hidden"
+// Key is a secret text that is never printed. The zero value is no key.
+type Key struct {
+	// Behind a pointer because fmt does not call Format for a Key inside an unexported
+	// field: it then prints the fields, which is only an address here.
+	text *string
+}
+
+func NewKey(text string) Key {
+	if text == "" {
+		return Key{}
 	}
-	fmt.Fprintf(f, "{Language:%s DeepLKey:(%s) Recent:%q}", s.Language, key, s.Recent)
+	return Key{&text}
+}
+
+// Text returns the secret. Compare keys by it, not with ==.
+func (k Key) Text() string {
+	if k.text == nil {
+		return ""
+	}
+	return *k.text
+}
+
+// Format tells only whether there is a key, whatever the verb.
+func (k Key) Format(f fmt.State, _ rune) {
+	if k.text == nil {
+		_, _ = io.WriteString(f, "(none)")
+		return
+	}
+	_, _ = io.WriteString(f, "(hidden)")
+}
+
+// stored is the form of Settings in the file.
+type stored struct {
+	Language string   `toml:"language"`
+	DeepLKey string   `toml:"deepl_key"`
+	Recent   []string `toml:"recent,omitempty"`
 }
 
 // Load reads the settings in dir. If there are none yet, it takes the language and the
@@ -44,7 +74,7 @@ func (s Settings) Format(f fmt.State, _ rune) {
 // cannot be read, the error names it and the settings are the defaults, so they can be
 // used anyway.
 func Load(dir, cliDir string) (Settings, error) {
-	s := Settings{}
+	s := stored{}
 	err := read(filepath.Join(dir, fileName), &s)
 	if errors.Is(err, fs.ErrNotExist) {
 		var cli struct {
@@ -55,22 +85,22 @@ func Load(dir, cliDir string) (Settings, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			err = nil
 		}
-		s = Settings{Language: cli.Language, DeepLKey: cli.Key}
+		s = stored{Language: cli.Language, DeepLKey: cli.Key}
 	}
 	if err != nil {
-		s = Settings{} // Not the half that was read.
+		s = stored{} // Not the half that was read.
 	}
 	if s.Language == "" {
 		s.Language = defaultLanguage
 	}
-	return s, err
+	return Settings{s.Language, NewKey(s.DeepLKey), s.Recent}, err
 }
 
 // Save replaces the settings in dir. If those there are corrupt, they are kept in
 // another file, since the DeepL key may still be readable in them.
 func Save(dir string, s Settings) error {
 	path := filepath.Join(dir, fileName)
-	if err := read(path, &Settings{}); errors.Is(err, errCorrupt) {
+	if err := read(path, &stored{}); errors.Is(err, errCorrupt) {
 		content, err := os.ReadFile(path)
 		if err == nil {
 			err = userfile.Write(filepath.Join(dir, corruptName), content)
@@ -81,7 +111,7 @@ func Save(dir string, s Settings) error {
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	content, err := toml.Marshal(s)
+	content, err := toml.Marshal(stored{s.Language, s.DeepLKey.Text(), s.Recent})
 	if err != nil {
 		// Without the reason, which may quote the key.
 		return errors.New("saving the settings: they hold text that cannot be written; enter them again")

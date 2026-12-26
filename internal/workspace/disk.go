@@ -1,9 +1,10 @@
 package workspace
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"maps"
+	"path/filepath"
+	"slices"
 
 	"github.com/halsten-dev/lokyn-app/engine"
 )
@@ -26,6 +27,7 @@ func (w *Workspace) Reload() error {
 			return false, ErrTranslating
 		}
 		w.readopt(files)
+		w.draft.leftover = nil
 		w.mu.Unlock()
 		_, _ = w.syncDraft(false) // DraftError tells if this fails.
 		return true, nil
@@ -89,11 +91,11 @@ func (w *Workspace) read() (engine.ProjectFiles, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	empty := sha256.Sum256(nil)
-	for path, stamp := range files.Stamps {
-		// Many programs empty a file before they write it. An empty one counts as no
+	for _, lang := range w.present {
+		path := filepath.Join(w.root, files.Project.ExportDir, string(lang)+".json")
+		// Many programs empty a file before they write it. A blank one counts as no
 		// translations when the project is opened, but must not remove any here.
-		if before, ok := w.stamps[path]; stamp == empty && ok && before != empty {
+		if _, exists := files.Stamps[path]; exists && !slices.Contains(files.Present, lang) {
 			return files, fmt.Errorf("%s is empty and may be half written; the texts loaded before are kept: "+
 				"export to write them again, or write {} into the file if it is to have none", path)
 		}

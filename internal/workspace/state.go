@@ -131,13 +131,17 @@ type history struct {
 	current    *state
 	undo, redo []step
 	saved      *state // The state that the project's files hold.
+	// base is what edits are compared with: saved, and the texts that came along to an
+	// export folder without a file for their language. Those are in no file, but nobody
+	// edited them, so a file that is found later counts more.
+	base *state
 	// typing is the field that the last step is about, if more text typed there
 	// belongs to the same step. To be cleared when the current state is saved.
 	typing *field
 }
 
 func newHistory(s *state) history {
-	return history{current: s, saved: s}
+	return history{current: s, saved: s, base: s}
 }
 
 // commit makes next the current state, as a new step.
@@ -211,7 +215,7 @@ func (h *history) move(from, to *[]step) {
 // stay the same states, so this is no edit.
 func (h *history) dropStaleFingerprints(vars engine.DiscoveredVars) {
 	known := make(map[*links]*links) // Most states share theirs.
-	for _, steps := range [][]step{h.undo, {{state: h.current}, {state: h.saved}}, h.redo} {
+	for _, steps := range [][]step{h.undo, {{state: h.current}, {state: h.saved}, {state: h.base}}, h.redo} {
 		for _, step := range steps {
 			s := step.state
 			dropped, ok := known[s.links]
