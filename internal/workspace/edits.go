@@ -18,6 +18,7 @@ var (
 	ErrUnknownKey = errors.New("the key does not exist")
 
 	ErrUnknownExpression = errors.New("the expression is not in the code")
+	ErrExpressionChanged = errors.New("the code of the expression has changed")
 	ErrKeyType           = errors.New("the key has the other type")
 	ErrNotInactive       = errors.New("the link is not inactive")
 
@@ -117,7 +118,8 @@ func (w *Workspace) SetPlural(k engine.Key, isPlural bool) error {
 		}
 		next.kind = kindOf(isPlural)
 		next.texts = maps.Clone(next.texts)
-		changed := row.Plural != isPlural
+		// If the code uses it as both, the type it seems to have is only a guess.
+		changed := row.Plural != isPlural || w.typeIsOpen(k)
 		for lang, t := range next.texts {
 			if t.IsPlural == isPlural {
 				continue

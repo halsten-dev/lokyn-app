@@ -174,7 +174,11 @@ func (w *Workspace) Project() engine.Project {
 
 // projectWithLinks shares its maps with the state: they must not be changed.
 func (w *Workspace) projectWithLinks() engine.Project {
-	project, links := w.project, w.current.links
+	return w.projectWith(w.current.links)
+}
+
+func (w *Workspace) projectWith(links *links) engine.Project {
+	project := w.project
 	project.VarsKeysLink, project.VarsIgnored, project.VarsFingerprint = links.keys, links.ignored, links.fingerprints
 	return project
 }

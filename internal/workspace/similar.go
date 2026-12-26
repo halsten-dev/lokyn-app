@@ -65,7 +65,7 @@ func editDistance(a, b []rune, limit int) int {
 }
 
 // similarKeys returns the keys that key may be a misspelling of, best first,
-// without regard to case.
+// without regard to case. One that only links name may be misspelt itself.
 func (w *Workspace) similarKeys(key engine.Key) []engine.Key {
 	type match struct {
 		key   engine.Key
@@ -74,6 +74,9 @@ func (w *Workspace) similarKeys(key engine.Key) []engine.Key {
 	var matches []match
 	wanted := []rune(strings.ToLower(string(key)))
 	for _, row := range w.keyIndex().rows {
+		if !w.confirmed(row.Key) {
+			continue
+		}
 		known := []rune(strings.ToLower(string(row.Key)))
 		// One more than needed, so that rounding cannot exclude a key.
 		limit := int((1-minSimilarity)*float64(max(len(wanted), len(known)))) + 1

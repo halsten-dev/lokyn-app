@@ -33,6 +33,22 @@ func expression(t *testing.T, w *Workspace, text string) ExpressionDetail {
 	return d
 }
 
+// linkShown links an expression as it is now shown.
+func linkShown(w *Workspace, v engine.Var, keys engine.Keys) error {
+	d, _ := w.Expression(v)
+	return w.Link(v, d.Fingerprint, keys)
+}
+
+func ignoreShown(w *Workspace, v engine.Var) error {
+	d, _ := w.Expression(v)
+	return w.Ignore(v, d.Fingerprint)
+}
+
+func resetShown(w *Workspace, v engine.Var) error {
+	d, _ := w.Expression(v)
+	return w.Reset(v, d.Fingerprint)
+}
+
 func requireLink(t *testing.T, w *Workspace, text string, status engine.VariableStatus, keys ...engine.Key) {
 	t.Helper()
 	if d := expression(t, w, text); d.Status != status || !slices.Equal(d.Keys, keys) {
@@ -99,7 +115,7 @@ func TestExpressionOldFormat(t *testing.T) {
 	requireInactive(t, w, "[a b]")
 	requireKeys(t, w, FilterUnused, "a b")
 
-	must(t, w.Link(expression(t, w, "x").Var, engine.Keys{"a", "b"}))
+	must(t, linkShown(w, expression(t, w, "x").Var, engine.Keys{"a", "b"}))
 	requireLink(t, w, "x", engine.VariableLinked, "a", "b")
 	requireSuggestions(t, expression(t, w, "x"))
 	requireInactive(t, w)
@@ -128,21 +144,21 @@ func TestExpressionOldFormatOfSeveral(t *testing.T) {
 	}
 	suggestions(rows[0], "old format ignored a")
 	suggestions(rows[1], "old format ignored a")
-	must(t, w.Link(rows[0].Var, engine.Keys{"a"}))
+	must(t, linkShown(w, rows[0].Var, engine.Keys{"a"}))
 	suggestions(rows[0])
 	suggestions(rows[1], "old format ignored a")
 
 	// It may also be for an expression that a broken file hides.
 	write(t, root, files{"c.go": "package"})
 	rescan(t, w)
-	must(t, w.Ignore(rows[1].Var))
+	must(t, ignoreShown(w, rows[1].Var))
 	if len(w.Project().VarsKeysLink["x"]) != 1 {
 		t.Error("dropped the old entry after an incomplete scan")
 	}
 	w.Undo()
 	must(t, os.Remove(filepath.Join(root, "c.go")))
 	rescan(t, w)
-	must(t, w.Ignore(rows[1].Var))
+	must(t, ignoreShown(w, rows[1].Var))
 	if p := w.Project(); len(p.VarsKeysLink["x"]) != 0 || p.VarsIgnored["x"] {
 		t.Errorf("the old entry is still there: %+v", p)
 	}
@@ -171,7 +187,7 @@ func TestExpressionMoved(t *testing.T) {
 	if v.Suggestions[0].From != old {
 		t.Errorf("from = %s, want %s", v.Suggestions[0].From, old)
 	}
-	must(t, w.Link(v.Var, engine.Keys{"b", "a"})) // The order does not matter.
+	must(t, linkShown(w, v.Var, engine.Keys{"b", "a"})) // The order does not matter.
 	requireLink(t, w, "x", engine.VariableLinked, "b", "a")
 	requireInactive(t, w)
 	w.Undo()
@@ -180,7 +196,7 @@ func TestExpressionMoved(t *testing.T) {
 		t.Error("linking took more than one step")
 	}
 
-	must(t, w.Link(v.Var, engine.Keys{"a"})) // Not the suggestion.
+	must(t, linkShown(w, v.Var, engine.Keys{"a"})) // Not the suggestion.
 	requireInactive(t, w, "[a b]")
 }
 
@@ -191,11 +207,13 @@ func TestExpressionMovedRules(t *testing.T) {
 		want          []string
 	}{
 		"other file, same function": {files{"a.go": plain}, files{"b.go": plain}, []string{"moved a"}},
-		"other file and function":   {files{"a.go": plain}, files{"b.go": inFunc("g", `lokyn.L(x)`)}, nil},
+		"other file and function":   {files{"a.go": plain}, files{"b.go": inFunc("g", `lokyn.L(x)`)}, []string{"moved a"}},
 		"other type":                {files{"a.go": plain}, files{"a.go": inFunc("g", `lokyn.P(x, 2)`)}, nil},
 		"other expression":          {files{"a.go": plain}, files{"a.go": inFunc("g", `lokyn.L(x + "")`)}, nil},
-		"no context": {files{"a.go": goHeader + "var v = lokyn.L(z)\n"},
-			files{"b/b.go": goHeader + "var w = lokyn.L(z)\n"}, nil},
+		"other file, no function": {files{"a.go": goHeader + "var v = lokyn.L(z)\n"},
+			files{"b/b.go": goHeader + "var w = lokyn.L(z)\n"}, []string{"moved a"}},
+		"TypeScript, other file and function": {files{"a.ts": "function f(x) { t(x) }"},
+			files{"b.ts": "function g(x) { t(x) }"}, []string{"moved a"}},
 		"TypeScript, other file": {files{"a.ts": "function f(x) { t(x) }"}, files{"b.ts": "function f(x) { t(x) }"}, []string{"moved a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -205,7 +223,7 @@ func TestExpressionMovedRules(t *testing.T) {
 			if len(rows) != 1 {
 				t.Fatalf("rows = %+v", rows)
 			}
-			must(t, w.Link(rows[0].Var, engine.Keys{"a"}))
+			must(t, linkShown(w, rows[0].Var, engine.Keys{"a"}))
 			for file := range test.before {
 				must(t, os.Remove(filepath.Join(root, file)))
 			}
@@ -288,7 +306,7 @@ func TestExpressionMovedWhileClosed(t *testing.T) {
 				return
 			}
 			left := len(w.InactiveLinks())
-			must(t, w.Link(d.Var, d.Suggestions[0].Keys))
+			must(t, linkShown(w, d.Var, d.Suggestions[0].Keys))
 			if got := len(w.InactiveLinks()); got != left-1 {
 				t.Errorf("%d inactive links after linking, want %d", got, left-1)
 			}
@@ -317,7 +335,7 @@ func TestExpressionTypeChangedWhileClosed(t *testing.T) {
 	if checks := w.CheckLinks(d.Var, d.Suggestions[0].Keys); checks[0].Conflict == "" {
 		t.Errorf("checks = %+v, want a conflict", checks)
 	}
-	requireError(t, w.Link(d.Var, d.Suggestions[0].Keys), ErrKeyType)
+	requireError(t, linkShown(w, d.Var, d.Suggestions[0].Keys), ErrKeyType)
 	requireInactive(t, w, "[p]")
 }
 
@@ -363,32 +381,32 @@ func TestExpressionMovedTwins(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 	for _, row := range rows {
-		must(t, w.Link(row.Var, engine.Keys{"a"}))
+		must(t, linkShown(w, row.Var, engine.Keys{"a"}))
 	}
 	write(t, root, code("g"))
 	rescan(t, w)
 	rows = w.Expressions("")
-	must(t, w.Link(rows[0].Var, engine.Keys{"a"}))
+	must(t, linkShown(w, rows[0].Var, engine.Keys{"a"}))
 	requireInactive(t, w, "[a]")
-	must(t, w.Link(rows[1].Var, engine.Keys{"a"}))
+	must(t, linkShown(w, rows[1].Var, engine.Keys{"a"}))
 	requireInactive(t, w)
 }
 
 func TestExpressionMovedIgnored(t *testing.T) {
 	root := newProject(t, files{"a.go": source(`lokyn.L(x)`, `lokyn.L(y)`)})
 	w := open(t, root)
-	must(t, w.Ignore(expression(t, w, "x").Var))
-	must(t, w.Link(expression(t, w, "y").Var, engine.Keys{"b"}))
-	must(t, w.Ignore(expression(t, w, "y").Var))
+	must(t, ignoreShown(w, expression(t, w, "x").Var))
+	must(t, linkShown(w, expression(t, w, "y").Var, engine.Keys{"b"}))
+	must(t, ignoreShown(w, expression(t, w, "y").Var))
 	requireLink(t, w, "y", engine.VariableIgnored, "b")
 	write(t, root, files{"a.go": inFunc("g", "lokyn.L(x)\n\tlokyn.L(y)")})
 	rescan(t, w)
 	requireSuggestions(t, expression(t, w, "x"), "moved ignored")
 	requireSuggestions(t, expression(t, w, "y"), "moved ignored b")
 
-	must(t, w.Ignore(expression(t, w, "x").Var))
+	must(t, ignoreShown(w, expression(t, w, "x").Var))
 	requireInactive(t, w, "[b] ignored")
-	must(t, w.Ignore(expression(t, w, "y").Var)) // The keys would be lost.
+	must(t, ignoreShown(w, expression(t, w, "y").Var)) // The keys would be lost.
 	requireInactive(t, w, "[b] ignored")
 	requireLink(t, w, "y", engine.VariableIgnored)
 }
@@ -403,7 +421,7 @@ func TestExpressionsAfterAnIncompleteScan(t *testing.T) {
 	requireSuggestions(t, expression(t, w, "x"))
 	requireInactive(t, w)
 	requireError(t, w.DeleteInactiveLink(old), ErrNotInactive)
-	must(t, w.Link(expression(t, w, "x").Var, engine.Keys{"a"}))
+	must(t, linkShown(w, expression(t, w, "x").Var, engine.Keys{"a"}))
 	must(t, os.Remove(filepath.Join(root, "b.go")))
 	rescan(t, w)
 	requireInactive(t, w, "[a]")
@@ -412,7 +430,7 @@ func TestExpressionsAfterAnIncompleteScan(t *testing.T) {
 	write(t, root, files{"a.go": "package"})
 	rescan(t, w)
 	d := expression(t, w, "x")
-	must(t, w.Link(d.Var, engine.Keys{"b"}))
+	must(t, linkShown(w, d.Var, engine.Keys{"b"}))
 	requireLink(t, w, "x", engine.VariableLinked, "b")
 	if len(d.Snippets) != 1 || !strings.Contains(d.Snippets[0].Text, "lokyn.L(x)") {
 		t.Errorf("snippets = %+v, want the code that was scanned", d.Snippets)
@@ -445,13 +463,13 @@ func TestExpressionLinkChecks(t *testing.T) {
 	}
 
 	before := w.Project()
-	requireError(t, w.Link(x, engine.Keys{"welcome", "items"}), ErrKeyType)
-	requireError(t, w.Link(y, engine.Keys{"welcome"}), ErrKeyType)
-	requireError(t, w.Link("gone", engine.Keys{"welcome"}), ErrUnknownExpression)
-	requireError(t, w.Ignore("gone"), ErrUnknownExpression)
-	requireError(t, w.Reset("gone"), ErrUnknownExpression)
+	requireError(t, linkShown(w, x, engine.Keys{"welcome", "items"}), ErrKeyType)
+	requireError(t, linkShown(w, y, engine.Keys{"welcome"}), ErrKeyType)
+	requireError(t, linkShown(w, "gone", engine.Keys{"welcome"}), ErrUnknownExpression)
+	requireError(t, ignoreShown(w, "gone"), ErrUnknownExpression)
+	requireError(t, resetShown(w, "gone"), ErrUnknownExpression)
 	for _, keys := range []engine.Keys{nil, {""}, {"welcome", "welcome"}} {
-		if w.Link(x, keys) == nil {
+		if linkShown(w, x, keys) == nil {
 			t.Errorf("linked %q", keys)
 		}
 	}
@@ -459,13 +477,13 @@ func TestExpressionLinkChecks(t *testing.T) {
 		t.Error("a refused link changed something")
 	}
 
-	must(t, w.Link(x, engine.Keys{"welcome", "wellcome"}))
+	must(t, linkShown(w, x, engine.Keys{"welcome", "wellcome"}))
 	requireKeys(t, w, FilterNew, "used wellcome")
-	must(t, w.Link(y, engine.Keys{"many"}))
+	must(t, linkShown(w, y, engine.Keys{"many"}))
 	if !detail(t, w, "many").Plural {
 		t.Error("a new key does not get the type of its expression")
 	}
-	requireError(t, w.Link(x, engine.Keys{"many"}), ErrKeyType)
+	requireError(t, linkShown(w, x, engine.Keys{"many"}), ErrKeyType)
 }
 
 func TestExpressionUsedAsBoth(t *testing.T) {
@@ -477,7 +495,7 @@ func TestExpressionUsedAsBoth(t *testing.T) {
 	if !d.Problem || len(d.Snippets) != 2 {
 		t.Errorf("detail = %+v", d)
 	}
-	must(t, w.Link(d.Var, engine.Keys{"s", "p"}))
+	must(t, linkShown(w, d.Var, engine.Keys{"s", "p"}))
 	requireLink(t, w, "x", engine.VariableLinked, "s", "p")
 	if !expression(t, w, "x").Problem {
 		t.Error("no problem once linked")
@@ -488,7 +506,7 @@ func TestExpressionUsedAsBoth(t *testing.T) {
 func TestExpressionProblemAfterATypeChange(t *testing.T) {
 	w := openFiles(t, files{"a.go": source(`lokyn.L(x)`), "tr/en.json": `{"a": "A"}`})
 	v := expression(t, w, "x").Var
-	must(t, w.Link(v, engine.Keys{"a"}))
+	must(t, linkShown(w, v, engine.Keys{"a"}))
 	if expression(t, w, "x").Problem {
 		t.Error("a problem without a conflict")
 	}
@@ -497,7 +515,7 @@ func TestExpressionProblemAfterATypeChange(t *testing.T) {
 	if !expression(t, w, "x").Problem || !w.Expressions("")[0].Problem {
 		t.Error("no problem after the key became plural")
 	}
-	must(t, w.Ignore(v))
+	must(t, ignoreShown(w, v))
 	if expression(t, w, "x").Problem {
 		t.Error("the keys of an ignored expression are a problem")
 	}
@@ -549,8 +567,8 @@ func TestExpressionsOrderAndSearch(t *testing.T) {
 	})
 	store(t, root, map[engine.Var]engine.Keys{`["a.go","f","x + \"review\""]`: {"r"}})
 	w := open(t, root)
-	must(t, w.Ignore(expression(t, w, `x + "ignored"`).Var))
-	must(t, w.Link(expression(t, w, `x + "Linked"`).Var, engine.Keys{"Some_Key"}))
+	must(t, ignoreShown(w, expression(t, w, `x + "ignored"`).Var))
+	must(t, linkShown(w, expression(t, w, `x + "Linked"`).Var, engine.Keys{"Some_Key"}))
 	list := func(search string) string {
 		var all []string
 		for _, row := range w.Expressions(search) {
@@ -570,7 +588,7 @@ func TestExpressionsOrderAndSearch(t *testing.T) {
 		t.Errorf("%d undecided, want 4", got)
 	}
 	// Confirming the same keys settles a review.
-	must(t, w.Link(expression(t, w, `x + "review"`).Var, engine.Keys{"r"}))
+	must(t, linkShown(w, expression(t, w, `x + "review"`).Var, engine.Keys{"r"}))
 	requireLink(t, w, `x + "review"`, engine.VariableLinked, "r")
 }
 
@@ -579,19 +597,19 @@ func TestExpressionEditsAreSteps(t *testing.T) {
 	w := open(t, root)
 	before := snapshot(t, root)
 	v := expression(t, w, "x").Var
-	must(t, w.Reset(v)) // Nothing to reset.
+	must(t, resetShown(w, v)) // Nothing to reset.
 	if w.CanUndo() {
 		t.Error("an edit without effect is a step")
 	}
 	keys := engine.Keys{"a"}
 	for range 2 { // The second time has no effect.
-		must(t, w.Link(v, keys))
+		must(t, linkShown(w, v, keys))
 	}
 	keys[0] = "changed"
 	for range 2 {
-		must(t, w.Ignore(v))
+		must(t, ignoreShown(w, v))
 	}
-	must(t, w.Reset(v))
+	must(t, resetShown(w, v))
 	if p := w.Project(); len(p.VarsKeysLink)+len(p.VarsIgnored)+len(p.VarsFingerprint) != 0 {
 		t.Errorf("after Reset: %+v", p)
 	}
@@ -647,10 +665,10 @@ func TestExpressionConcurrentUse(t *testing.T) {
 	for range 4 {
 		all.Go(func() {
 			for i := range 20 {
-				_ = w.Link(v, engine.Keys{engine.Key(fmt.Sprint(i))})
-				_ = w.Ignore(v)
+				_ = linkShown(w, v, engine.Keys{engine.Key(fmt.Sprint(i))})
+				_ = ignoreShown(w, v)
 				w.Undo()
-				_ = w.Reset(v)
+				_ = resetShown(w, v)
 				w.CheckLinks(v, engine.Keys{"a"})
 				w.InactiveLinks()
 				w.Expressions("x")
@@ -664,4 +682,173 @@ func TestExpressionConcurrentUse(t *testing.T) {
 		})
 	}
 	all.Wait()
+}
+
+// With several candidates, one that has nothing but the text in common is not offered.
+func TestExpressionMovedCandidates(t *testing.T) {
+	for name, want := range map[string][]string{"two": {"moved b"}, "three": nil} {
+		root := newProject(t, files{"a.go": inFunc("one", `lokyn.L(x)`), "b.go": inFunc("two", `lokyn.L(x)`)})
+		w := open(t, root)
+		for i, row := range w.Expressions("") {
+			must(t, linkShown(w, row.Var, engine.Keys{engine.Key("ab"[i : i+1])}))
+		}
+		must(t, os.Remove(filepath.Join(root, "a.go")))
+		must(t, os.Remove(filepath.Join(root, "b.go")))
+		write(t, root, files{"c.go": inFunc(name, `lokyn.L(x)`)})
+		rescan(t, w)
+		requireSuggestions(t, expression(t, w, "x"), want...)
+	}
+}
+
+// Code added above gives the ID of an expression to another one.
+func TestExpressionChangedSinceShown(t *testing.T) {
+	block := func(from string) string { return "{\n\tz := " + from + "\n\tlokyn.L(z)\n\t}" }
+	root := newProject(t, files{"a.go": source(block("x"))})
+	w := open(t, root)
+	d := expression(t, w, "z")
+	if d.Fingerprint == "" {
+		t.Error("no fingerprint")
+	}
+	refused := func() {
+		t.Helper()
+		requireError(t, w.Link(d.Var, d.Fingerprint, engine.Keys{"a"}), ErrExpressionChanged)
+		requireError(t, w.Ignore(d.Var, d.Fingerprint), ErrExpressionChanged)
+		requireError(t, w.Reset(d.Var, d.Fingerprint), ErrExpressionChanged)
+	}
+	write(t, root, files{"a.go": source(block("y"), block("x"))})
+	rescan(t, w)
+	refused()
+	if w.CanUndo() || w.Dirty() {
+		t.Error("a refused decision changed something")
+	}
+	must(t, linkShown(w, d.Var, engine.Keys{"b"}))
+	refused()
+	if now, _ := w.Expression(d.Var); now.Status != engine.VariableLinked || !slices.Equal(now.Keys, engine.Keys{"b"}) {
+		t.Errorf("detail = %+v", now)
+	}
+
+	// Other code, and moves by line only, change nothing for the user.
+	d, _ = w.Expression(d.Var)
+	write(t, root, files{"a.go": source("// More.", block("y"), block("x"))})
+	rescan(t, w)
+	must(t, w.Ignore(d.Var, d.Fingerprint))
+	write(t, root, files{"a.go": source()})
+	rescan(t, w)
+	requireError(t, w.Link(d.Var, d.Fingerprint, engine.Keys{"a"}), ErrUnknownExpression)
+	requireError(t, w.Reset(d.Var, d.Fingerprint), ErrUnknownExpression)
+}
+
+func TestExpressionKeysThatOnlyLinksName(t *testing.T) {
+	w := openFiles(t, files{
+		"a.go":       source(`lokyn.L(x)`, `lokyn.L(y)`, `lokyn.L("literal")`, `lokyn.P(x+y, 2)`),
+		"tr/en.json": `{"welcome": "W"}`,
+	})
+	x, y := expression(t, w, "x").Var, expression(t, w, "y").Var
+	must(t, w.CreateKey("manual", false))
+	must(t, linkShown(w, x, engine.Keys{"wellcome", "typed"}))
+	must(t, w.SetText("typed", "en", FormOne, "T"))
+	for _, v := range []engine.Var{x, y} {
+		checks := w.CheckLinks(v, engine.Keys{"wellcome", "typed", "manual", "literal", "welcome"})
+		if got := checks[0]; !got.WillBeCreated || !slices.Equal(got.Similar, []engine.Key{"welcome"}) || got.Conflict != "" {
+			t.Errorf("check = %+v", got)
+		}
+		for _, got := range checks[1:] {
+			if got.WillBeCreated || len(got.Similar) != 0 {
+				t.Errorf("check = %+v", got)
+			}
+		}
+	}
+	if got := w.CheckLinks(y, engine.Keys{"wellcomes"})[0].Similar; !slices.Equal(got, []engine.Key{"welcome"}) {
+		t.Errorf("similar = %q, want no key that only a link names", got)
+	}
+	sum := expression(t, w, "x + y").Var
+	if got := w.CheckLinks(sum, engine.Keys{"wellcome"})[0]; !got.WillBeCreated || got.Conflict == "" {
+		t.Errorf("check = %+v, want a conflict with the other expression", got)
+	}
+	// One that was removed will be created again.
+	must(t, ignoreShown(w, sum))
+	must(t, linkShown(w, y, engine.Keys{"literal"}))
+	must(t, w.RemoveUnused([]engine.Key{"welcome"}))
+	if got := w.CheckLinks(y, engine.Keys{"welcome"})[0]; !got.WillBeCreated {
+		t.Errorf("check = %+v", got)
+	}
+}
+
+// The order of the uses does not decide which expression has the wrong type.
+func TestExpressionsThatDisagreeOnAKey(t *testing.T) {
+	for _, code := range []string{source(`lokyn.P(x, 2)`, `lokyn.L(y)`), source(`lokyn.L(y)`, `lokyn.P(x, 2)`)} {
+		root := newProject(t, files{"a.go": source(`lokyn.L(x)`, `lokyn.L(y)`)})
+		link(t, root, "x", "k")
+		link(t, root, "y", "k")
+		w := open(t, root)
+		write(t, root, files{"a.go": code})
+		rescan(t, w)
+		for _, text := range []string{"x", "y"} {
+			d := expression(t, w, text)
+			if !d.Problem || len(d.Keys) != 1 {
+				t.Errorf("%s = %+v, want a problem", text, d)
+			}
+			if got := w.CheckLinks(d.Var, d.Keys)[0]; got.Conflict == "" {
+				t.Errorf("%s: check = %+v, want a conflict", text, got)
+			}
+			requireError(t, linkShown(w, d.Var, d.Keys), ErrKeyType)
+		}
+		// Picking a type settles it, even the one that the key seems to have.
+		for _, isPlural := range []bool{detail(t, w, "k").Plural, !detail(t, w, "k").Plural} {
+			must(t, w.SetPlural("k", isPlural))
+			if x, y := expression(t, w, "x").Problem, expression(t, w, "y").Problem; x == isPlural || y != isPlural {
+				t.Errorf("plural %v: problem of x %v, of y %v", isPlural, x, y)
+			}
+		}
+	}
+}
+
+// Redo does not drop an entry that may be for other expressions by now.
+func TestExpressionRedoKeepsEntries(t *testing.T) {
+	const old, gone = engine.Var("x"), engine.Var(`["b.go","h","x"]`)
+	for name, test := range map[string]struct {
+		change files
+		kept   []engine.Var
+	}{
+		"nothing new":              {files{}, nil},
+		"another expression":       {files{"c.go": inFunc("g", `lokyn.L(x)`)}, []engine.Var{old}},
+		"incomplete scan":          {files{"c.go": "package"}, []engine.Var{old, gone}},
+		"moved expression is back": {files{"b.go": inFunc("h", `lokyn.L(x)`)}, []engine.Var{old, gone}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newProject(t, files{"a.go": source(`lokyn.L(x)`)})
+			store(t, root, map[engine.Var]engine.Keys{old: {"o"}, gone: {"a"}})
+			w := open(t, root)
+			v := expression(t, w, "x").Var
+			must(t, linkShown(w, v, engine.Keys{"a"}))
+			must(t, w.CreateKey("later", false))
+			if p := w.Project(); len(p.VarsKeysLink) != 1 {
+				t.Fatalf("links = %v", p.VarsKeysLink)
+			}
+			w.Undo()
+			w.Undo()
+			write(t, root, test.change)
+			rescan(t, w)
+			check := func() {
+				t.Helper()
+				want := map[engine.Var]engine.Keys{v: {"a"}}
+				for _, kept := range test.kept {
+					want[kept] = map[engine.Var]engine.Keys{old: {"o"}, gone: {"a"}}[kept]
+				}
+				if got := w.Project().VarsKeysLink; !maps.EqualFunc(got, want, slices.Equal) {
+					t.Errorf("links = %v, want %v", got, want)
+				}
+			}
+			must(t, w.Redo())
+			check()
+			must(t, w.Redo()) // The steps after it do not drop them either.
+			check()
+			w.Undo()
+			check()
+			w.Undo()
+			if got := w.Project().VarsKeysLink; len(got) != 2 || w.Dirty() {
+				t.Errorf("links = %v, dirty %v after undoing everything", got, w.Dirty())
+			}
+		})
+	}
 }

@@ -33,6 +33,9 @@ type Snippet struct {
 type ExpressionDetail struct {
 	ExpressionRow
 	Scope string
+	// Fingerprint identifies the code that this describes, for Link, Ignore and
+	// Reset: after a scan, Var can be the ID of another expression.
+	Fingerprint string
 	// Keys holds the linked keys. Those of an ignored expression are inactive.
 	Keys     engine.Keys
 	Snippets []Snippet // One for each use.
@@ -43,8 +46,10 @@ type ExpressionDetail struct {
 
 // LinkCheck tells what linking a key would mean.
 type LinkCheck struct {
-	Key           engine.Key
-	WillBeCreated bool // There is no such key yet.
+	Key engine.Key
+	// WillBeCreated is a key that nothing but links names: it has no translation, is
+	// not written in the code and was not created by hand.
+	WillBeCreated bool
 	// Similar holds the existing keys that a key to be created may be a
 	// misspelling of, best first.
 	Similar  []engine.Key
@@ -70,21 +75,55 @@ func (w *Workspace) expressionRow(v engine.DiscoveredVar) ExpressionRow {
 	}
 	if row.Status == engine.VariableLinked || row.Status == engine.VariableReview {
 		row.Problem = row.Problem || slices.ContainsFunc(w.current.links.keys[v.Var], func(key engine.Key) bool {
-			return w.hasOtherType(v, key)
+			return w.typeConflict(v, key) != noConflict
 		})
 	}
 	return row
 }
 
-// hasOtherType reports whether a key exists with another type than v. None has for
-// an expression used as both, or it could only be ignored, which would expose its
-// keys to removal.
-func (w *Workspace) hasOtherType(v engine.DiscoveredVar, key engine.Key) bool {
-	if v.Err != nil {
-		return false
+type conflict int
+
+const (
+	noConflict conflict = iota
+	keyIsSingular
+	keyIsPlural
+	keyIsBoth
+)
+
+func (c conflict) text() string {
+	switch c {
+	case keyIsSingular:
+		return lokyn.L("This key is singular, but the code uses the expression as plural.")
+	case keyIsPlural:
+		return lokyn.L("This key is plural, but the code uses the expression as singular.")
+	case keyIsBoth:
+		return lokyn.L("The code uses this key both as singular and as plural. Choose its type, or use another key.")
 	}
+	return ""
+}
+
+// typeConflict tells how the type of a key disagrees with v. None does with an
+// expression used as both, or it could only be ignored, which would expose its keys
+// to removal.
+func (w *Workspace) typeConflict(v engine.DiscoveredVar, key engine.Key) conflict {
 	row, _, ok := w.row(key)
-	return ok && row.Plural != v.IsPlural
+	switch {
+	case !ok || v.Err != nil:
+		return noConflict
+	case w.typeIsOpen(key):
+		return keyIsBoth // Each use is as wrong as the others.
+	case row.Plural == v.IsPlural:
+		return noConflict
+	case row.Plural:
+		return keyIsPlural
+	}
+	return keyIsSingular
+}
+
+// confirmed reports whether something other than a link says that a key exists.
+func (w *Workspace) confirmed(key engine.Key) bool {
+	used := w.usages().keys[key]
+	return used != nil && used.literal || w.stored(key)
 }
 
 var statusOrder = []engine.VariableStatus{
@@ -127,6 +166,7 @@ func (w *Workspace) Expression(v engine.Var) (ExpressionDetail, bool) {
 	d := ExpressionDetail{
 		ExpressionRow: w.expressionRow(found),
 		Scope:         found.Scope,
+		Fingerprint:   engine.Fingerprint(found, w.found.Vars),
 		Keys:          slices.Clone(w.current.links.keys[v]),
 		Suggestions:   w.suggestions(found),
 	}
@@ -165,19 +205,17 @@ func (w *Workspace) CheckLinks(v engine.Var, keys engine.Keys) []LinkCheck {
 	checks := make([]LinkCheck, len(keys))
 	for i, key := range keys {
 		check := LinkCheck{Key: key}
-		_, _, exists := w.row(key)
 		switch {
 		case strings.TrimSpace(string(key)) == "":
 			check.Conflict = lokyn.L("A key cannot be empty.")
 		case slices.Contains(keys[:i], key):
 			check.Conflict = lokyn.L("This key is already in the list.")
-		case !exists:
-			check.WillBeCreated = true
-			check.Similar = w.similarKeys(key)
-		case w.hasOtherType(found, key) && found.IsPlural:
-			check.Conflict = lokyn.L("This key is singular, but the code uses the expression as plural.")
-		case w.hasOtherType(found, key):
-			check.Conflict = lokyn.L("This key is plural, but the code uses the expression as singular.")
+		default:
+			check.Conflict = w.typeConflict(found, key).text()
+			if !w.confirmed(key) {
+				check.WillBeCreated = true
+				check.Similar = w.similarKeys(key)
+			}
 		}
 		checks[i] = check
 	}

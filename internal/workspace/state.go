@@ -117,6 +117,9 @@ type step struct {
 	// removed holds the keys of a RemoveUnused, whose rules apply again when it is
 	// repeated. Other edits that drop a key, such as a rename, leave it empty.
 	removed []engine.Key
+	// dropped holds the expressions whose decisions went with a decision about
+	// another one. Repeating the edit keeps those that are needed again.
+	dropped []engine.Var
 }
 
 // history holds the current state and the steps from it.
@@ -185,7 +188,7 @@ func textOf(t engine.Translation, f Form) string {
 func (h *history) move(from, to *[]step) {
 	last := len(*from) - 1
 	taken := (*from)[last]
-	*to = append(*to, step{state: h.current, removed: taken.removed})
+	*to = append(*to, step{state: h.current, removed: taken.removed, dropped: taken.dropped})
 	h.current, h.typing = taken.state, nil
 	*from = slices.Delete(*from, last, last+1)
 }
@@ -218,6 +221,39 @@ func (l *links) withoutStale(vars engine.DiscoveredVars) *links {
 	return &links{keys: l.keys, ignored: l.ignored, fingerprints: project.VarsFingerprint}
 }
 
+func (l *links) has(v engine.Var) bool { return len(l.keys[v]) > 0 || l.ignored[v] }
+
+// keepOnRedo adds the current decision about v to the steps to repeat, up to one
+// that has its own.
+func (h *history) keepOnRedo(v engine.Var) {
+	known := make(map[*links]*links) // Most states share theirs.
+	for i := len(h.redo) - 1; i >= 0 && !h.redo[i].state.links.has(v); i-- {
+		s := h.redo[i].state
+		kept, ok := known[s.links]
+		if !ok {
+			kept = s.links.withDecision(v, h.current.links)
+			known[s.links] = kept
+		}
+		// Not changed inside the state, which may be the saved one: they now differ.
+		h.redo[i].state = &state{keys: s.keys, links: kept}
+	}
+}
+
+// withDecision returns a copy of l with the decision about v from other.
+func (l *links) withDecision(v engine.Var, other *links) *links {
+	next := &links{keys: maps.Clone(l.keys), ignored: maps.Clone(l.ignored), fingerprints: maps.Clone(l.fingerprints)}
+	copyEntry(next.keys, other.keys, v)
+	copyEntry(next.ignored, other.ignored, v)
+	copyEntry(next.fingerprints, other.fingerprints, v)
+	return next
+}
+
+func copyEntry[T any](to, from map[engine.Var]T, v engine.Var) {
+	if value, ok := from[v]; ok {
+		to[v] = value
+	}
+}
+
 // Undo takes back the last step and reports whether there was one.
 func (w *Workspace) Undo() bool {
 	undone := false
@@ -232,7 +268,8 @@ func (w *Workspace) Undo() bool {
 
 // Redo repeats the last step taken back. A removal of unused keys is checked again,
 // since the code can have changed: if it is refused, with ErrLocked or
-// ErrNotUnused, nothing changes and the step stays for later.
+// ErrNotUnused, nothing changes and the step stays for later. A link made from an
+// earlier decision keeps that one if another expression can need it by now.
 func (w *Workspace) Redo() error {
 	return w.change(func() (bool, error) {
 		if len(w.redo) == 0 {
@@ -241,6 +278,12 @@ func (w *Workspace) Redo() error {
 		if removed := w.redo[len(w.redo)-1].removed; len(removed) > 0 {
 			if err := w.checkRemoval(removed); err != nil {
 				return false, err
+			}
+		}
+		next := w.redo[len(w.redo)-1]
+		for _, v := range next.dropped {
+			if !w.canDrop(w.projectWith(next.state.links), v) {
+				w.keepOnRedo(v)
 			}
 		}
 		w.move(&w.redo, &w.undo)

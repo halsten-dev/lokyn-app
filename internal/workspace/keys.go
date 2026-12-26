@@ -57,9 +57,10 @@ type Counts struct {
 
 // usage is how the code uses a key, itself or through linked expressions.
 type usage struct {
-	plural bool // Of the first use.
-	both   bool // Used as singular and as plural.
-	uses   []engine.Location
+	plural  bool // Of the first use.
+	both    bool // Used as singular and as plural.
+	literal bool // Written in the code itself, not only linked.
+	uses    []engine.Location
 }
 
 // usages depends on the last scan and the link decisions only, so that typing
@@ -79,6 +80,7 @@ func (w *Workspace) usages() *usages {
 	u := &usages{found: w.found, links: w.current.links, keys: make(map[engine.Key]*usage, len(w.found.Keys))}
 	for _, key := range w.found.Keys {
 		u.add(key.Key, key.IsPlural, key.Err != nil, key.Uses)
+		u.keys[key.Key].literal = true
 	}
 	// Not Project.ActiveLinks: it gives neither the uses nor the undecided ones.
 	u.statuses = w.projectWithLinks().Statuses(w.found.Vars)
@@ -128,25 +130,46 @@ func (p problem) text() string {
 	return ""
 }
 
+// stored reports whether a key exists for what it holds, even if the code does not
+// use it.
+func (w *Workspace) stored(key engine.Key) bool {
+	e := w.current.keys[key]
+	return e != nil && (e.manual || w.onDisk[key] || e.hasText())
+}
+
+// storedTypes tells which types a key has by itself: none if it follows the code,
+// both if its languages differ.
+func (w *Workspace) storedTypes(key engine.Key) (hasSingular, hasPlural bool) {
+	e := w.current.keys[key]
+	if e == nil {
+		return false, false
+	}
+	for _, lang := range w.project.ManagedLanguages {
+		if t, ok := e.texts[lang]; ok {
+			hasSingular, hasPlural = hasSingular || !t.IsPlural, hasPlural || t.IsPlural
+		}
+	}
+	if !hasSingular && !hasPlural {
+		return e.kind == singular, e.kind == plural
+	}
+	return hasSingular, hasPlural
+}
+
+// typeIsOpen reports whether a key is used as both types and has none by itself.
+func (w *Workspace) typeIsOpen(key engine.Key) bool {
+	hasSingular, hasPlural := w.storedTypes(key)
+	used := w.usages().keys[key]
+	return !hasSingular && !hasPlural && used != nil && used.both
+}
+
 // row tells the state of a key, and whether there is such a key.
 func (w *Workspace) row(key engine.Key) (KeyRow, problem, bool) {
 	used, e := w.usages().keys[key], w.current.keys[key]
-	// A key that the code does not use exists for what it holds.
-	if used == nil && (e == nil || !e.manual && !w.onDisk[key] && !e.hasText()) {
+	if used == nil && !w.stored(key) {
 		return KeyRow{}, noProblem, false
 	}
 
-	var hasSingular, hasPlural bool
-	if e != nil {
-		for _, lang := range w.project.ManagedLanguages {
-			if t, ok := e.texts[lang]; ok {
-				hasSingular, hasPlural = hasSingular || !t.IsPlural, hasPlural || t.IsPlural
-			}
-		}
-		if !hasSingular && !hasPlural {
-			hasSingular, hasPlural = e.kind == singular, e.kind == plural
-		}
-	}
+	hasSingular, hasPlural := w.storedTypes(key)
 	row := KeyRow{
 		Key:    key,
 		Plural: hasPlural || !hasSingular && used != nil && used.plural,

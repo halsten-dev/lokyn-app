@@ -40,16 +40,18 @@ type InactiveLink struct {
 	Ignored                 bool
 }
 
-// Link records that v stands for keys, in the code as it was last scanned. It
-// refuses keys of the other type, with ErrKeyType. If the keys are those of a
-// suggestion for a moved expression, in any order, that decision has moved to v.
-func (w *Workspace) Link(v engine.Var, keys engine.Keys) error {
-	return w.decide(v, func(project *engine.Project, found engine.DiscoveredVar) error {
+// Link records that v stands for keys. shown is the Fingerprint of the detail that
+// the user decided on: if a scan has found other code since, nothing changes and the
+// error is ErrExpressionChanged. Keys of the other type are refused with ErrKeyType.
+// If the keys are those of a suggestion for a moved expression, in any order, that
+// decision has moved to v.
+func (w *Workspace) Link(v engine.Var, shown string, keys engine.Keys) error {
+	return w.decide(v, shown, func(project *engine.Project, found engine.DiscoveredVar) error {
 		if err := engine.ValidateLinkedKeys(keys); err != nil {
 			return fmt.Errorf("expression %q: %w", found.Expression, err)
 		}
 		for _, key := range keys {
-			if w.hasOtherType(found, key) {
+			if w.typeConflict(found, key) != noConflict {
 				return fmt.Errorf("expression %q, key %q: %w; choose another key or change its type",
 					found.Expression, key, ErrKeyType)
 			}
@@ -59,10 +61,10 @@ func (w *Workspace) Link(v engine.Var, keys engine.Keys) error {
 	})
 }
 
-// Ignore records that v needs no keys, in the code as it was last scanned. The keys
-// that it has stay stored, inactive.
-func (w *Workspace) Ignore(v engine.Var) error {
-	return w.decide(v, func(project *engine.Project, found engine.DiscoveredVar) error {
+// Ignore records that v needs no keys. The keys that it has stay stored, inactive.
+// shown is as for Link.
+func (w *Workspace) Ignore(v engine.Var, shown string) error {
+	return w.decide(v, shown, func(project *engine.Project, found engine.DiscoveredVar) error {
 		// One with keys stays, since v does not get them.
 		w.takeMoved(project, found, func(s LinkSuggestion) bool { return s.Ignored && len(s.Keys) == 0 })
 		project.IgnoreVariable(found, w.found.Vars)
@@ -72,9 +74,9 @@ func (w *Workspace) Ignore(v engine.Var) error {
 
 // decide runs a decision about v on a copy of the links and commits it if it
 // changed something.
-func (w *Workspace) decide(v engine.Var, decision func(*engine.Project, engine.DiscoveredVar) error) error {
+func (w *Workspace) decide(v engine.Var, shown string, decision func(*engine.Project, engine.DiscoveredVar) error) error {
 	return w.change(func() (bool, error) {
-		found, err := w.knownExpression(v)
+		found, err := w.shownExpression(v, shown)
 		if err != nil {
 			return false, err
 		}
@@ -82,15 +84,32 @@ func (w *Workspace) decide(v engine.Var, decision func(*engine.Project, engine.D
 		if err := decision(&project, found); err != nil {
 			return false, err
 		}
-		w.dropOldFormat(&project, found.Expression)
-		return w.commitLinks(project), nil
+		// The older format does not tell which expression with that text it is for.
+		if old := engine.Var(found.Expression); w.canDrop(project, old) {
+			project.ResetVariable(old)
+		}
+		before := w.current.links
+		if !w.commitLinks(project) {
+			return false, nil
+		}
+		last := &w.undo[len(w.undo)-1]
+		for other := range w.storedLinks(before) {
+			if !w.current.links.has(other) {
+				last.dropped = append(last.dropped, other)
+			}
+		}
+		return true, nil
 	})
 }
 
-func (w *Workspace) knownExpression(v engine.Var) (engine.DiscoveredVar, error) {
+// shownExpression returns the expression v if it still is the one that was shown.
+func (w *Workspace) shownExpression(v engine.Var, shown string) (engine.DiscoveredVar, error) {
 	found, ok := w.expression(v)
 	if !ok {
 		return found, fmt.Errorf("expression %s: %w; it may have moved or been removed", v, ErrUnknownExpression)
+	}
+	if engine.Fingerprint(found, w.found.Vars) != shown {
+		return found, fmt.Errorf("expression %q in %s: %w; look at it again before deciding", found.Expression, found.File, ErrExpressionChanged)
 	}
 	return found, nil
 }
@@ -119,29 +138,28 @@ func (w *Workspace) takeMoved(project *engine.Project, v engine.DiscoveredVar, m
 	}
 }
 
-// dropOldFormat removes the decision stored under the text of an expression once no
-// expression with that text is unresolved. An incomplete scan may lack one.
-func (w *Workspace) dropOldFormat(project *engine.Project, expression string) {
-	if len(w.found.Broken) > 0 {
-		return
+// canDrop reports whether the decision about v is of no more use with the links of
+// project: v is gone and, if v is the text of expressions, none of those is
+// unresolved. After an incomplete scan that is not known.
+func (w *Workspace) canDrop(project engine.Project, v engine.Var) bool {
+	if len(w.found.Broken) > 0 || w.found.Vars.ContainsVar(v) {
+		return false
 	}
 	statuses := project.Statuses(w.found.Vars)
-	for _, v := range w.found.Vars {
-		if v.Expression == expression && statuses[v.Var] == engine.VariableUnresolved {
-			return
-		}
-	}
-	project.ResetVariable(engine.Var(expression))
+	return !slices.ContainsFunc(w.found.Vars, func(other engine.DiscoveredVar) bool {
+		return other.Expression == string(v) && statuses[other.Var] == engine.VariableUnresolved
+	})
 }
 
 func sameKeys(a, b engine.Keys) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-// Reset forgets the decision about v, which is then unresolved.
-func (w *Workspace) Reset(v engine.Var) error {
+// Reset forgets the decision about v, which is then unresolved. shown is as for
+// Link.
+func (w *Workspace) Reset(v engine.Var, shown string) error {
 	return w.change(func() (bool, error) {
-		if _, err := w.knownExpression(v); err != nil {
+		if _, err := w.shownExpression(v, shown); err != nil {
 			return false, err
 		}
 		if w.usages().statuses[v] == engine.VariableUnresolved {
@@ -167,7 +185,7 @@ func (w *Workspace) inactiveLinks() []InactiveLink {
 		return nil
 	}
 	var inactive []InactiveLink
-	for v, link := range w.storedLinks() {
+	for v, link := range w.storedLinks(w.current.links) {
 		if _, ok := w.usages().statuses[v]; !ok {
 			inactive = append(inactive, link)
 		}
@@ -177,14 +195,14 @@ func (w *Workspace) inactiveLinks() []InactiveLink {
 }
 
 // storedLinks returns a copy of every decision, by expression.
-func (w *Workspace) storedLinks() map[engine.Var]InactiveLink {
+func (w *Workspace) storedLinks(l *links) map[engine.Var]InactiveLink {
 	stored := make(map[engine.Var]InactiveLink)
-	for v, keys := range w.current.links.keys {
+	for v, keys := range l.keys {
 		if len(keys) > 0 {
 			stored[v] = InactiveLink{Var: v, Keys: slices.Clone(keys)}
 		}
 	}
-	for v, ignored := range w.current.links.ignored {
+	for v, ignored := range l.ignored {
 		if ignored {
 			stored[v] = InactiveLink{Var: v, Keys: stored[v].Keys, Ignored: true}
 		}
@@ -243,7 +261,7 @@ func (w *Workspace) suggestions(v engine.DiscoveredVar) []LinkSuggestion {
 		all = append(all, m.LinkSuggestion)
 	}
 	// Offered after an incomplete scan too: it does not depend on what is gone.
-	if link, ok := w.storedLinks()[engine.Var(v.Expression)]; ok {
+	if link, ok := w.storedLinks(w.current.links)[engine.Var(v.Expression)]; ok {
 		all = append(all, link.suggestion(SuggestedOldFormat))
 	}
 	return all
@@ -254,23 +272,17 @@ func (w *Workspace) suggestions(v engine.DiscoveredVar) []LinkSuggestion {
 // block. only means that no other link with that text is inactive.
 func (w *Workspace) movedScore(link InactiveLink, v engine.DiscoveredVar, only bool) int {
 	const sameFile, sameBlock, onlyOne = 4, 2, 1
+	// One that was gone before the project was opened has no known type or blocks. If
+	// the type changed, Link refuses the keys.
+	old, seen := w.seen[link.Var]
+	if seen && old.IsPlural != v.IsPlural && old.Err == nil && v.Err == nil {
+		return 0
+	}
 	score := 0
 	if link.File == v.File {
 		score += sameFile
 	}
-	old, seen := w.seen[link.Var]
-	if seen {
-		if old.IsPlural != v.IsPlural && old.Err == nil && v.Err == nil {
-			return 0
-		}
-		if shareInnermostBlock(old.Uses, v.Uses) {
-			score += sameBlock
-		}
-		return score
-	}
-	// Gone since before the project was opened, so its type and blocks are not known.
-	// If the type changed, Link refuses the keys.
-	if link.Scope != "" && link.Scope == v.Scope {
+	if link.Scope != "" && link.Scope == v.Scope || shareInnermostBlock(old.Uses, v.Uses) {
 		score += sameBlock
 	}
 	if only {
