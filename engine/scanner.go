@@ -15,6 +15,17 @@ import (
 // skippedDirectories hold dependencies and generated code, never translation calls.
 var skippedDirectories = map[string]bool{"node_modules": true, "dist": true, "bin": true, "bindings": true}
 
+// SkipsFolder reports whether scans ignore the folders of this name below the root.
+func SkipsFolder(name string) bool {
+	return strings.HasPrefix(name, ".") || skippedDirectories[name]
+}
+
+// IsSource reports whether scans read the files of this name.
+func IsSource(name string) bool {
+	ext := filepath.Ext(name)
+	return !strings.HasPrefix(name, ".") && (ext == ".go" || ext == ".ts" || ext == ".tsx")
+}
+
 // Location is a place in a source file where a key or an expression is used.
 type Location struct {
 	File         string // Relative to the scanned root, slash-separated.
@@ -93,10 +104,10 @@ func (s *Scanner) Scan() (ScanResult, error) {
 		if path == root && err != nil {
 			return err
 		}
-		if path != root && (strings.HasPrefix(entry.Name(), ".") || entry.IsDir() && skippedDirectories[entry.Name()]) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
+		if path != root && entry.IsDir() && SkipsFolder(entry.Name()) {
+			return filepath.SkipDir
+		}
+		if path != root && strings.HasPrefix(entry.Name(), ".") {
 			return nil
 		}
 		file := relativeSourcePath(root, path)
@@ -112,7 +123,7 @@ func (s *Scanner) Scan() (ScanResult, error) {
 			}
 			return filepath.SkipDir
 		}
-		if ext := filepath.Ext(path); entry.IsDir() || ext != ".go" && ext != ".ts" && ext != ".tsx" {
+		if entry.IsDir() || !IsSource(entry.Name()) {
 			return nil
 		}
 		content, err := os.ReadFile(path)
