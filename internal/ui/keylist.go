@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -26,7 +27,9 @@ type selection struct {
 // keyRow is a key in the list. The zero value is none, unlike the row of the empty key.
 type keyRow struct {
 	workspace.KeyRow
-	Is bool
+	Is      bool
+	CanTick bool // It is an unused key in the list of those.
+	Ticked  bool
 }
 
 // ID identifies the row in the list, where empty means none.
@@ -66,7 +69,7 @@ func (a *App) showKeys(s *session) {
 		found := s.ws.Keys(filter, next.search)
 		next.rows = make([]keyRow, len(found))
 		for i, row := range found {
-			next.rows[i] = keyRow{row, true}
+			next.rows[i] = keyRow{KeyRow: row, Is: true}
 		}
 	}
 	before := a.shown
@@ -76,9 +79,10 @@ func (a *App) showKeys(s *session) {
 	if chosen := a.selected.Get(); chosen.On && same && indexOf(before.rows, chosen.Key) >= 0 && indexOf(next.rows, chosen.Key) < 0 {
 		if k, ok := s.ws.Key(chosen.Key); ok {
 			at, _ := slices.BinarySearchFunc(next.rows, chosen.Key, compareKeys)
-			next.rows = slices.Insert(next.rows, at, keyRow{k.KeyRow, true})
+			next.rows = slices.Insert(next.rows, at, keyRow{KeyRow: k.KeyRow, Is: true})
 		}
 	}
+	a.addTicks(&next, before.session != s)
 	a.shown = next
 	if !same || !slices.Equal(before.rows, next.rows) {
 		a.rows.Set(next.rows)
@@ -116,13 +120,13 @@ func (a *App) listPanel() fluidui.Element {
 	chosen := chosenRow[keyRow]{
 		get: func() keyRow {
 			chosen := a.selected.Get()
-			return keyRow{workspace.KeyRow{Key: chosen.Key}, chosen.On}
+			return keyRow{KeyRow: workspace.KeyRow{Key: chosen.Key}, Is: chosen.On}
 		},
 		set:   func(r keyRow) { a.selected.Set(selection{r.Key, true}) },
 		watch: func(f func()) func() { return a.selected.Watch(func(selection) { f() }) },
 		none:  func(r keyRow) bool { return !r.Is },
 	}
-	list := onRowEnter(fluidui.List(a.rows, keyRowElement).ID(keyList).Key(keyRow.ID).Select(chosen).
+	list := onRowEnter(fluidui.List(a.rows, a.keyRowElement).ID(keyList).Key(keyRow.ID).Select(chosen).
 		AccessibleName(lokyn.L("Keys")), a.editFirst)
 	some := func(on fluidui.Ref[bool], none fluidui.Ref[string]) fluidui.Ref[bool] {
 		return fluidui.Computed2(on, none, func(on bool, none string) bool { return on && none == "" })
@@ -130,7 +134,7 @@ func (a *App) listPanel() fluidui.Element {
 	why := func(on fluidui.Ref[bool], none fluidui.Ref[string]) fluidui.Ref[bool] {
 		return fluidui.Computed2(on, none, func(on bool, none string) bool { return on && none != "" })
 	}
-	keys, expressions := a.showsKeys(), a.showsExpressions()
+	keys, expressions, renames := a.showsKeys(), a.shows(filterExpressions), a.shows(filterRenames)
 	return fluidui.FlexColumn(
 		a.filterChoice(),
 		fluidui.FlexRow(
@@ -144,11 +148,13 @@ func (a *App) listPanel() fluidui.Element {
 		list.Fluid().BindVisible(some(keys, a.noRows)),
 		fluidui.Text("").ID("no-expressions").BindText(a.noExpressions).Muted().BindVisible(why(expressions, a.noExpressions)),
 		a.expressionListElement().Fluid().BindVisible(some(expressions, a.noExpressions)),
+		fluidui.Text("").ID("no-renames").BindText(a.renames.none).Muted().BindVisible(why(renames, a.renames.none)),
+		a.renameListElement().Fluid().BindVisible(some(renames, a.renames.none)),
 	).ID(listPanel).Gap(8).NoShrink().Height(fluidui.Percent(100))
 }
 
 // keyRowElement shows the state by the shape of the icon, not only by its colour.
-func keyRowElement(r keyRow) fluidui.Element {
+func (a *App) keyRowElement(r keyRow) fluidui.Element {
 	icon, ink, state := lucide.Check, fluidui.ColorMutedForeground, lokyn.L("Complete")
 	switch {
 	case r.Problem:
@@ -165,12 +171,17 @@ func keyRowElement(r keyRow) fluidui.Element {
 	if r.Plural {
 		tags = append(tags, lokyn.L("plural"))
 	}
-	return fluidui.FlexRow(
+	var parts []fluidui.Element
+	if r.CanTick {
+		parts = append(parts, fluidui.Checkbox().ID("tick").AccessibleName(fmt.Sprintf(lokyn.L("Tick %s"), r)).Checked(r.Ticked).NoShrink().
+			OnChange(func(on bool) { a.tickKey(r.Key, on) }))
+	}
+	return fluidui.FlexRow(append(parts,
 		fluidui.NewIcon(icon, fluidui.IconOptions{Color: ink}).ID("state").Size(16, 16).NoShrink().
 			AccessibleName(state).WithTooltip(state),
 		fluidui.Text(r.String()).ID("name").Truncate().Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)),
 		fluidui.Text(strings.Join(tags, ", ")).ID("tags").Muted().FontSize(12).NoShrink(),
-	).Gap(8).Align(fluidui.AlignCenter).Padding(3, 4, 3, 0)
+	)...).Gap(8).Align(fluidui.AlignCenter).Padding(3, 4, 3, 0)
 }
 
 // slotOf returns the widget that shows a row of a list, if it is near the view. Only the
@@ -213,6 +224,10 @@ func (a *App) enterList() {
 		a.enterExpressions(s)
 		return
 	}
+	if a.filter.Get() == filterRenames {
+		a.enterRenames()
+		return
+	}
 	a.showKeys(s)
 	rows := a.rows.Get()
 	if len(rows) == 0 {
@@ -250,9 +265,6 @@ func (a *App) focusRow(list string, row int) {
 
 // find goes to the search field.
 func (a *App) find(ui *fluidui.UI) {
-	if isLater(a.filter.Get()) {
-		a.filter.Set(filterAll)
-	}
 	a.post(func(ui *fluidui.UI) {
 		if ui.FocusWidget(searchField) {
 			_ = ui.SetSelection(searchField, 0, len([]rune(a.search.Get())))

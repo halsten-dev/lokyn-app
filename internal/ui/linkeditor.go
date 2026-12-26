@@ -343,14 +343,7 @@ func (a *App) decision(do func()) func() {
 			do()
 			return
 		}
-		d.tellTooEarly(a)
-	}
-}
-
-func (d *linkEditor) tellTooEarly(a *App) {
-	d.hint.Set(tooEarly())
-	if ui := a.ui.Load(); ui != nil {
-		ui.Announce(tooEarly())
+		a.tellTooEarly(d.hint)
 	}
 }
 

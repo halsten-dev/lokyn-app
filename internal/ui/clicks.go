@@ -91,8 +91,8 @@ func (a *App) tellDropped(target string) {
 	if !ok || !strings.Contains(target, ":row:") && !slices.Contains(clickable, w.Kind) {
 		return // There was nothing to click.
 	}
-	if isDecision(target) {
-		a.links.tellTooEarly(a)
+	if note := a.noteOf(target); note != nil {
+		a.tellTooEarly(note)
 		return
 	}
 	note, text := a.info, lokyn.L("This click did not count, because it came right after another one. Click again.")
@@ -187,6 +187,43 @@ func (o *onScreen) drawn(a *App, ui *fluidui.UI, w *fluidui.Widget, same bool) {
 // wasSeen tells whether the user could see it before the press began.
 func (o *onScreen) wasSeen(a *App) bool {
 	return !o.since.IsZero() && a.pressBegan().Sub(o.since) >= timeToSee
+}
+
+// gate lets a decision count only if everything that it is based on was on screen for a
+// while before the press began.
+type gate[B comparable] struct {
+	onScreen
+	base B // What the last frame showed.
+}
+
+func (g *gate[B]) draw(a *App, ui *fluidui.UI, w *fluidui.Widget, base B) {
+	g.drawn(a, ui, w, g.base == base)
+	g.base = base
+}
+
+func (g *gate[B]) allows(a *App, base B) bool { return g.wasSeen(a) && g.base == base }
+
+// noteOf returns where the page tells why a button that decides something did nothing. It is
+// nil for any other control.
+func (a *App) noteOf(id string) *fluidui.Property[string] {
+	switch {
+	case isDecision(id):
+		return a.links.hint
+	case id == removeButton:
+		return a.unused.note
+	case id == renameButton, id == dismissButton:
+		return a.renames.note
+	case id == singularButton, id == pluralButton:
+		return a.detail.choice.note
+	}
+	return nil
+}
+
+func (a *App) tellTooEarly(note *fluidui.Property[string]) {
+	note.Set(tooEarly())
+	if ui := a.ui.Load(); ui != nil {
+		ui.Announce(tooEarly())
+	}
 }
 
 func tooEarly() string {

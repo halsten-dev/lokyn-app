@@ -248,3 +248,28 @@ func (w *Workspace) RemoveUnused(keys []engine.Key) error {
 		return true, nil
 	})
 }
+
+// IsLastRemoval reports whether the last step is the removal of these unused keys.
+func (w *Workspace) IsLastRemoval(keys []engine.Key) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.isLastRemoval(keys)
+}
+
+func (w *Workspace) isLastRemoval(keys []engine.Key) bool {
+	last := len(w.undo) - 1
+	return len(keys) > 0 && last >= 0 && slices.Equal(w.undo[last].removed, keys)
+}
+
+// UndoRemoval is Undo for the removal of these keys. It does nothing if that is not the
+// last step any more, and reports whether it was.
+func (w *Workspace) UndoRemoval(keys []engine.Key) bool {
+	undone := false
+	_ = w.change(func() (bool, error) {
+		if undone = w.isLastRemoval(keys); undone {
+			w.move(&w.undo, &w.redo)
+		}
+		return undone, nil
+	})
+	return undone
+}

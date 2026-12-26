@@ -1,0 +1,72 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/halsten-dev/lokyn-app/internal/workspace"
+)
+
+func problem(t *testing.T, texts string) (*App, *harness) {
+	t.Helper()
+	a, x := project(t, files{"a.go": calls(`lokyn.L("k")`, `lokyn.P("k", 2)`, `lokyn.L("other")`), "tr/en.json": texts})
+	x.wait(func() bool { return x.count("Problems") != "" })
+	x.filter("Problems")
+	x.pick("k")
+	x.waitOn("problem-key")
+	return a, x
+}
+
+// The question names the texts that go, and keeps up with them.
+func TestProblemSingularLosesTexts(t *testing.T) {
+	a, x := problem(t, `{"k": {"One": "a thing", "Other": "many things", "few": "some things"}}`)
+	if got := x.find("problem-uses").Text; !strings.Contains(got, "singular:\na.go:6") || !strings.Contains(got, "plural:\na.go:7") {
+		t.Errorf("the uses are %q", got)
+	}
+	x.click(singularButton)
+	x.waitOn("singular-confirm")
+	if !x.sees("many things") || !x.sees("some things") || a.text("k", "en") != "a thing|many things" {
+		t.Error("the question does not tell what goes")
+	}
+	must(t, a.current().ws.SetText("k", "en", workspace.FormOther, "quite another text"))
+	x.click("singular-confirm")
+	if a.text("k", "en") != "a thing|quite another text" || !x.on("singular-confirm") || !x.sees("quite another text") {
+		t.Fatalf("a text is lost that was not shown: %q", a.text("k", "en"))
+	}
+	if !strings.Contains(a.detail.choice.askedNow.Get(), justChanged) {
+		t.Error("nothing tells why")
+	}
+	x.click("singular-confirm")
+	if got := a.text("k", "en"); got != "a thing" {
+		t.Errorf("the text is %q", got)
+	}
+	x.wait(func() bool { return !x.find("undo").Disabled })
+	x.click("undo")
+	if got := a.text("k", "en"); got != "a thing|quite another text" {
+		t.Errorf("undo brings back %q", got)
+	}
+}
+
+func TestProblemTooEarly(t *testing.T) {
+	a, x := problem(t, `{"k": "text"}`)
+	if a.text("k", "en") != "text" {
+		t.Fatal(a.text("k", "en"))
+	}
+	must(t, a.current().ws.SetText("k", "en", workspace.FormOne, "new"))
+	for x.find("text:en:one").Text != "new" {
+		x.pause()
+		x.frame()
+	}
+	x.pass(100 * ms)
+	x.press1(pluralButton)
+	x.pass(100 * ms)
+	if a.text("k", "en") != "new" || !strings.Contains(x.find("problem-note").Text, justChanged) {
+		t.Fatalf("%q, %q", a.text("k", "en"), x.find("problem-note").Text)
+	}
+	x.pass(500 * ms)
+	x.press1(pluralButton)
+	x.wait(func() bool { return a.text("k", "en") == "new|new" })
+	x.waitText("plural")
+	x.click(pluralButton)
+	x.waitText("have this type already")
+}

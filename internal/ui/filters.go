@@ -27,9 +27,6 @@ var keyFilters = map[string]workspace.Filter{
 	filterUnused: workspace.FilterUnused, filterProblems: workspace.FilterProblems,
 }
 
-// isLater tells whether the view of a filter does not exist yet.
-func isLater(id string) bool { return !isKeys(id) && id != filterExpressions }
-
 func isKeys(id string) bool {
 	_, keys := keyFilters[id]
 	return keys
@@ -37,8 +34,8 @@ func isKeys(id string) bool {
 
 func (a *App) showsKeys() fluidui.Ref[bool] { return fluidui.Computed(a.filter, isKeys) }
 
-func (a *App) showsExpressions() fluidui.Ref[bool] {
-	return fluidui.Computed(a.filter, func(id string) bool { return id == filterExpressions })
+func (a *App) shows(filter string) fluidui.Ref[bool] {
+	return fluidui.Computed(a.filter, func(id string) bool { return id == filter })
 }
 
 type filterRow struct {
@@ -113,21 +110,6 @@ func filterOptions(rows []filterRow) []fluidui.SelectOption {
 		options[i] = fluidui.SelectOption{Value: r.ID, Label: fmt.Sprintf("%d · %s", r.Count, r.Label)}
 	}
 	return options
-}
-
-// laterPanel stands for the views that do not exist yet.
-func (a *App) laterPanel() fluidui.Element {
-	text := fluidui.Computed2(a.filter, a.view, func(id string, v projectView) string {
-		switch id {
-		case filterRenames:
-			return fmt.Sprintf(lokyn.P("%d keys may have been renamed in the code.", v.Renames), v.Renames)
-		}
-		return ""
-	})
-	return fluidui.FlexColumn(
-		fluidui.Text("").BindText(text).Weight(600),
-		fluidui.Text(lokyn.L("This view comes with a later version of the app.")).Muted(),
-	).ID("later").Gap(6).Grow(1).Basis(fluidui.Px(0))
 }
 
 // chosenRow connects the chosen row of a list with a property that holds only what

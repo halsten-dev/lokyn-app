@@ -389,7 +389,7 @@ func TestQuestionsTooEarly(t *testing.T) {
 		if k, _ := a.current().ws.Key("k"); !k.Plural || !x.on("singular-confirm") {
 			t.Fatal("the question was answered before it could be read")
 		}
-		if got := a.detail.questionNote.Get(); !strings.Contains(got, justChanged) {
+		if got := a.detail.choice.askedNow.Get(); !strings.Contains(got, justChanged) {
 			t.Errorf("nothing tells why: %q", got)
 		}
 		x.pass(400 * ms)

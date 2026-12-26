@@ -17,11 +17,9 @@ type keyDetail struct {
 	languages []*languageView
 	building  bool        // The focus leaves a field for a moment, not by the user.
 	last      engine.Lang // The language of the field that had the focus last.
-	// makeSingular is what the question is about, also if another key is shown by then.
-	makeSingular func() error
-	question     onScreen
-	questionNote *fluidui.Property[string]
-	composing    bool // An input method shows text in a field that is not in it yet.
+	known     string      // Everything that is known about the key, as knownAs.
+	choice    typeChoice
+	composing bool // An input method shows text in a field that is not in it yet.
 
 	shown, isProblem, keyIsText *fluidui.Property[bool]
 	title, state, problem, uses *fluidui.Property[string]
@@ -29,7 +27,7 @@ type keyDetail struct {
 
 func newKeyDetail() keyDetail {
 	on, text := fluidui.NewProperty[bool], fluidui.NewProperty[string]
-	return keyDetail{shown: on(false), isProblem: on(false), keyIsText: on(false), questionNote: text(""),
+	return keyDetail{shown: on(false), isProblem: on(false), keyIsText: on(false), choice: newTypeChoice(),
 		title: text(""), state: text(""), problem: text(""), uses: text("")}
 }
 
@@ -76,6 +74,10 @@ func (a *App) showDetail(ui *fluidui.UI) {
 	}
 	a.arrange(ui, k.Translations, switched)
 
+	if known := knownAs(k); switched || known != d.known {
+		d.known = known
+		d.choice.note.Set("")
+	}
 	d.title.Set(titleOf(k.Key))
 	d.state.Set(stateText(k))
 	d.isProblem.Set(k.Problem)
@@ -115,15 +117,7 @@ func (a *App) detailPanel() fluidui.Element {
 					WithTooltip(withShortcut(lokyn.L("Go to the next key that lacks a text"), shortcut("Enter"))).
 					OnClick(a.nextMissing),
 			).Gap(8).Wrap(),
-			fluidui.FlexColumn(
-				fluidui.Text("").BindText(d.problem).Tone(fluidui.ToneDestructive),
-				fluidui.Text("").ID("problem-uses").BindText(d.uses).FontSize(13),
-				fluidui.FlexRow(
-					fluidui.Button(lokyn.L("Make singular")).ID("make-singular").Variant(fluidui.Outline).OnClick(func() { a.setPlural(false) }),
-					fluidui.Button(lokyn.L("Make plural")).ID("make-plural").Variant(fluidui.Outline).OnClick(func() { a.setPlural(true) }),
-				).Gap(8).Wrap(),
-			).ID("problem-key").Gap(10).Padding(10, 12, 10, 12).Fluid().NoShrink().
-				Background(fluidui.Solid(fluidui.ColorMuted)).Radius(8).BindVisible(d.isProblem),
+			a.problemBox(),
 			fluidui.FlexColumn().ID(fieldsBox).Fluid(),
 			fluidui.Text("").ID("key-uses").BindText(d.uses).Muted().FontSize(13).Fluid().
 				BindVisible(fluidui.Computed(d.isProblem, func(is bool) bool { return !is })),
@@ -151,57 +145,4 @@ func (a *App) useKey() {
 			a.fail(err)
 		}
 	}
-}
-
-// setPlural picks the type of the key, after a question if that loses texts.
-func (a *App) setPlural(plural bool) {
-	d := &a.detail
-	if d.session == nil || !d.key.On {
-		return
-	}
-	if !plural && d.session.ws.PluralTextLost(d.key.Key) {
-		s, key := d.session, d.key.Key
-		d.makeSingular = func() error { return s.ws.SetPlural(key, false) }
-		d.questionNote.Set("")
-		a.askSingular.Set(true)
-		return
-	}
-	if err := d.session.ws.SetPlural(d.key.Key, plural); err != nil {
-		a.fail(err)
-	}
-}
-
-func (a *App) singularDialog() fluidui.Element {
-	d := &a.detail
-	confirm := fluidui.Button(lokyn.L("Make singular")).ID("singular-confirm").Variant(fluidui.Destructive).
-		OnClick(func() {
-			if !d.question.wasSeen(a) {
-				d.questionNote.Set(tooEarly())
-				return
-			}
-			a.askSingular.Set(false)
-			if do := d.makeSingular; do != nil {
-				d.makeSingular = nil
-				if err := do(); err != nil {
-					a.fail(err)
-				}
-			}
-		})
-	confirm.Widget.OnPointer = a.notePress
-	return fluidui.AlertDialog(fluidui.FlexRow(
-		fluidui.Button(lokyn.L("Cancel")).ID("singular-cancel").Variant(fluidui.Outline).CloseTarget("singular-ask"),
-		confirm,
-	).WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
-		if a.askSingular.Get() { // A closed dialog is not hidden.
-			d.question.drawn(a, ui, w, true)
-		}
-	})).ID("singular-ask").Title(lokyn.L("Make this key singular?")).
-		BindDescription(fluidui.Computed(d.questionNote, func(note string) string {
-			text := lokyn.L("A singular key has one text in each language. The other plural texts are removed. You can undo this.")
-			if note != "" {
-				text += "\n" + note
-			}
-			return text
-		})).
-		CancelID("singular-cancel").BindOpen(a.askSingular)
 }

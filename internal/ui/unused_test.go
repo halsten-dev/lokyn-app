@@ -1,0 +1,287 @@
+package ui
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+
+	"github.com/halsten-dev/lokyn-app/engine"
+	"github.com/halsten-dev/lokyn-app/internal/workspace"
+)
+
+var threeUnused = files{
+	"a.go":       calls(`lokyn.L("used")`),
+	"tr/en.json": `{"used": "Used", "old a": "A", "old b": "B", "old c": "C"}`,
+	"tr/fr.json": `{"old b": "Bé"}`,
+}
+
+// unused opens a project on its unused keys.
+func unused(t *testing.T, content files) (*App, *harness) {
+	t.Helper()
+	a, x := project(t, content)
+	x.filter("Unused")
+	x.wait(func() bool { return x.on(unusedPart) && len(x.names()) > 0 && len(a.unused.ticked.Get().keys) == 0 })
+	return a, x
+}
+
+func (x *harness) tickBox(key string) string {
+	x.t.Helper()
+	return strings.TrimSuffix(x.findRow(keyList, "name", key).ID, "name") + "tick"
+}
+
+func (x *harness) tick(keys ...string) {
+	x.t.Helper()
+	for _, key := range keys {
+		x.click(x.tickBox(key))
+	}
+}
+
+// there returns the keys of the project.
+func (a *App) there() []string {
+	var keys []string
+	for _, r := range a.current().ws.Keys(workspace.FilterAll, "") {
+		keys = append(keys, string(r.Key))
+	}
+	return keys
+}
+
+func (a *App) requireKeys(t *testing.T, want ...string) {
+	t.Helper()
+	if got := a.there(); !slices.Equal(got, want) {
+		t.Errorf("the project has %q, want %q", got, want)
+	}
+}
+
+func TestUnusedRemoveTogether(t *testing.T) {
+	a, x := unused(t, threeUnused)
+	if !x.find(removeButton).Disabled || x.on("removed") || x.on("remove-locked") {
+		t.Error("something can be done without a tick")
+	}
+	x.tick("old a", "old b", "old c", "old c")
+	if got := x.find(removeButton).Text; !strings.Contains(got, "2") {
+		t.Errorf("the button says %q", got)
+	}
+	x.click(removeButton)
+	a.requireKeys(t, "old c", "used")
+	x.waitNames("old c")
+	if got := x.find("removed-text").Text; !strings.Contains(got, "2") || !x.find(removeButton).Disabled {
+		t.Errorf("after the removal: %q", got)
+	}
+	x.click(undoRemoval)
+	x.waitNames("old a", "old b", "old c")
+	if a.text("old b", "fr") != "Bé" || a.current().ws.CanUndo() || x.on("removed") {
+		t.Error("undo does not restore everything in one step")
+	}
+	if got := a.unused.ticked.Get().keys; len(got) != 0 {
+		t.Errorf("ticked again: %q", got)
+	}
+}
+
+func TestUnusedTickAllAndByKeyboard(t *testing.T) {
+	a, x := unused(t, threeUnused)
+	x.click("tick-all")
+	x.tick("old b")
+	if got := a.unused.ticked.Get().keys; !slices.Equal(got, []engine.Key{"old a", "old c"}) || x.find("tick-all").Checked {
+		t.Errorf("ticked %q", got)
+	}
+	x.click(x.findRow(keyList, "name", "old b").ID)
+	x.key(fluidui.KeyTab, plain)
+	x.key(fluidui.KeySpace, plain)
+	if !x.find("tick-all").Checked || !x.find(x.tickBox("old b")).Checked {
+		t.Error("Tab and Space do not tick the row")
+	}
+	x.click("tick-all")
+	if len(a.unused.ticked.Get().keys) != 0 {
+		t.Error("the ticks stay")
+	}
+}
+
+func TestUnusedLockedByExpressions(t *testing.T) {
+	a, x := unused(t, files{"a.go": calls(`lokyn.L("k")`, `lokyn.L(x)`), "tr/en.json": threeUnused["tr/en.json"]})
+	x.tick("old a")
+	if !x.find(removeButton).Disabled || !strings.Contains(x.find("remove-locked-text").Text, "undecided") || x.on("locked-files") {
+		t.Fatalf("not locked: %q", x.find("remove-locked-text").Text)
+	}
+	a.removeTicked() // Whatever calls it.
+	x.click("locked-expressions")
+	x.wait(func() bool { return x.on("expression-title") && x.find("expression-title").Text == "x" })
+	x.press("links-ignore")
+	x.filter("Unused")
+	x.wait(func() bool { return !x.find(removeButton).Disabled && !x.on("remove-locked") })
+	x.click(removeButton)
+	a.requireKeys(t, "k", "old b", "old c", "used")
+}
+
+func TestUnusedLockedByBrokenFiles(t *testing.T) {
+	content := files{"tr/en.json": threeUnused["tr/en.json"], "a.go": threeUnused["a.go"]}
+	for i := range 7 {
+		content[fmt.Sprintf("broken%d.go", i)] = "package a\nfunc {"
+	}
+	a, x := unused(t, content)
+	x.tick("old a")
+	if !x.find(removeButton).Disabled || !strings.Contains(x.find("remove-locked-text").Text, "cannot be read") || x.on("locked-expressions") {
+		t.Fatalf("not locked: %q", x.find("remove-locked-text").Text)
+	}
+	x.press1("locked-files")
+	x.waitOn("broken-close")
+	for i := range 7 { // The notice on the page has only some.
+		if !strings.Contains(x.find("broken-files").Text, fmt.Sprintf("broken%d.go", i)) {
+			t.Errorf("file %d is not named", i)
+		}
+	}
+	for i := range 7 {
+		write(t, a.current().root, files{fmt.Sprintf("broken%d.go", i): "package a\n"})
+	}
+	x.click("broken-rescan")
+	x.wait(func() bool { return !x.on("remove-locked") && !x.find(removeButton).Disabled })
+}
+
+// Only what the list shows is removed, and a key that is in use again loses its tick.
+func TestUnusedTicksBelongToKeys(t *testing.T) {
+	a, x := unused(t, threeUnused)
+	x.tick("old a", "old c")
+	x.click(searchField)
+	x.typeText("old a")
+	x.waitNames("old a")
+	if !x.on("remove-hidden") || !strings.Contains(x.find("remove-hidden").Text, "1") || !strings.Contains(x.find(removeButton).Text, "1") {
+		t.Errorf("the hidden key is not told: %q, %q", x.find("remove-hidden").Text, x.find(removeButton).Text)
+	}
+	x.click(removeButton)
+	a.requireKeys(t, "old b", "old c", "used")
+	a.search.Set("")
+	x.waitNames("old b", "old c")
+	if !x.find(x.tickBox("old c")).Checked || x.find(x.tickBox("old b")).Checked {
+		t.Error("the ticks are on other rows")
+	}
+	a.rewrite(t, files{"a.go": calls(`lokyn.L("used")`, `lokyn.L("old c")`)})
+	x.waitNames("old b")
+	a.rewrite(t, files{"a.go": calls(`lokyn.L("used")`)})
+	x.waitNames("old b", "old c")
+	if got := a.unused.ticked.Get().keys; len(got) != 0 {
+		t.Errorf("ticked %q", got)
+	}
+}
+
+// The code uses a key again, and the window does not show it yet.
+func TestUnusedChangedBeforeRemoval(t *testing.T) {
+	a, x := unused(t, threeUnused)
+	x.tick("old a", "old b")
+	a.listing.Lock() // The list stays as it is.
+	a.rewrite(t, files{"a.go": calls(`lokyn.L("used")`, `lokyn.L("old a")`)})
+	a.listing.Unlock()
+	x.press1(removeButton)
+	a.requireKeys(t, "old a", "old b", "old c", "used")
+	x.settle()
+	x.waitNames("old b", "old c")
+	x.pass(100 * ms)
+	a.requireKeys(t, "old a", "old b", "old c", "used")
+}
+
+func TestUnusedRemovalTooEarly(t *testing.T) {
+	a, x := unused(t, threeUnused)
+	x.tick("old a")
+	x.tap(x.at(x.tickBox("old b")))
+	x.pass(200 * ms)
+	x.press1(removeButton)
+	x.pass(100 * ms)
+	a.requireKeys(t, "old a", "old b", "old c", "used")
+	if !strings.Contains(x.find("remove-note").Text, justChanged) {
+		t.Error("nothing tells why")
+	}
+	x.pass(500 * ms)
+	x.clickTwice(removeButton, 200*ms)
+	a.requireKeys(t, "old c", "used")
+	if x.sees(justChanged) || !x.on("removed") {
+		t.Error("the message does not fit")
+	}
+}
+
+// The message is about its removal only.
+func TestUnusedUndoOnlyTheRemoval(t *testing.T) {
+	a, x := unused(t, threeUnused)
+	x.tick("old a")
+	x.click(removeButton)
+	x.waitOn("removed")
+	must(t, a.current().ws.SetText("old b", "fr", workspace.FormOne, "new"))
+	a.undoRemoved()
+	if a.text("old b", "fr") != "new" {
+		t.Error("another edit was undone")
+	}
+	x.wait(func() bool { return !x.on("removed") })
+	a.requireKeys(t, "old b", "old c", "used")
+}
+
+func TestUnusedSpeed(t *testing.T) {
+	const count = 10_000
+	texts := make([]string, count)
+	for i := range count {
+		texts[i] = fmt.Sprintf(`"Key number %d": "Text"`, i)
+	}
+	a, x := unused(t, files{"a.go": calls(`lokyn.L("used")`), "tr/en.json": "{" + strings.Join(texts, ",") + "}"})
+	x.wait(func() bool { return len(a.rows.Get()) == count })
+	measureSpeed(t, x, "ticking a key, with its frame", 20, func(i int) {
+		x.tap(x.at(x.tickBox(fmt.Sprintf("Key number %d", []int{0, 1, 10, 100}[i%4]))))
+		x.frame()
+	})
+	measureSpeed(t, x, "ticking all, with its frame", 6, func(int) { x.tap(x.at("tick-all")); x.frame() })
+	x.click("tick-all")
+	if len(a.unused.ticked.Get().keys) != count {
+		x.click("tick-all")
+	}
+	measureSpeed(t, x, "a frame with 10,000 ticks", 20, func(int) { x.frame() })
+	x.click(searchField)
+	search := "number 77"
+	measureSpeed(t, x, "a letter in the search, until shown", len(search), func(i int) {
+		x.ui.TextInput(search[i : i+1])
+		want := len(a.current().ws.Keys(workspace.FilterUnused, search[:i+1]))
+		for len(a.rows.Get()) != want {
+			time.Sleep(50 * time.Microsecond)
+		}
+		x.frame()
+	})
+	measureSpeed(t, x, "removing keys, with its frame", 1, func(int) { x.press1(removeButton); x.frame() })
+	if n := len(a.there()); n >= count {
+		t.Errorf("%d keys are left", n)
+	}
+}
+
+// Everything of the three views fits into the smallest window, or scrolls into it.
+func TestDecisionsInASmallWindow(t *testing.T) {
+	t.Parallel()
+	content := files{"a.go": calls(`lokyn.L("Save all the files")`, `lokyn.L(x)`, `lokyn.L("k")`, `lokyn.P("k", 2)`),
+		"tr/en.json": `{"Save all the filse": "Save", "k": {"One": "a", "Other": "b"}}`}
+	a, x := unused(t, content)
+	x.ui.Viewport.W, x.ui.Viewport.H = 480, 400
+	x.tick("Save all the filse")
+	check := func(ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			x.ui.FocusWidget(id)
+			x.ui.Reveal(id)
+			x.settle()
+			w := x.find(id)
+			if b := w.Bounds; w.Hidden || b.X < 0 || b.Y < 0 || b.X+b.W > 480 || b.Y+b.H > 400 {
+				t.Errorf("%s is at %+v", id, b)
+			}
+		}
+		for _, w := range x.ui.Inspect() {
+			if !w.Hidden && w.Text != "" && w.Bounds.X+w.Bounds.W > 480 {
+				t.Errorf("%q ends at %v", w.Text, w.Bounds.X+w.Bounds.W)
+			}
+		}
+	}
+	check("tick-all", removeButton, "locked-expressions", searchField)
+	a.filter.Set(filterRenames)
+	x.wait(func() bool { return len(a.renames.rows.Get()) == 1 })
+	a.renames.selected.Set(a.renames.rows.Get()[0])
+	x.waitOn("rename-warning")
+	check(renameButton, dismissButton)
+	a.filter.Set(filterProblems)
+	a.selected.Set(selection{"k", true})
+	x.waitOn("problem-key")
+	check(singularButton, pluralButton)
+}

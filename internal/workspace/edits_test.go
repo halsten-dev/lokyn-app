@@ -350,3 +350,25 @@ func TestOtherStepsAfterARescan(t *testing.T) {
 	requireTexts(t, w, "a", "en=A/A fr=/")
 	requireTexts(t, w, "c", "en=C fr=")
 }
+
+func TestUndoRemoval(t *testing.T) {
+	w := openFiles(t, files{"a.go": "package a\n", "tr/en.json": `{"a": "A", "b": "B", "c": "C"}`})
+	a, b := []engine.Key{"a"}, []engine.Key{"b"}
+	if w.IsLastRemoval(a) || w.IsLastRemoval(nil) || w.UndoRemoval(a) {
+		t.Error("there is no removal yet")
+	}
+	must(t, w.RemoveUnused(a))
+	must(t, w.RemoveUnused(b))
+	if w.IsLastRemoval(a) || !w.IsLastRemoval(b) || w.UndoRemoval(a) {
+		t.Error("the last removal is the one of b")
+	}
+	must(t, w.SetText("c", "en", FormOne, "new"))
+	if w.IsLastRemoval(b) || w.UndoRemoval(b) {
+		t.Error("the last step is a text")
+	}
+	w.Undo()
+	if !w.UndoRemoval(b) || !w.CanRedo() {
+		t.Error("the removal was not undone")
+	}
+	requireKeys(t, w, FilterAll, "b c")
+}

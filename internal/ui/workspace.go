@@ -32,6 +32,7 @@ type projectView struct {
 	Renames          int
 	CanUndo, CanRedo bool
 	Broken           string // Names the source files that cannot be read, or is empty.
+	Lock             workspace.Lock
 	// Pending means that the user has to decide about the draft of an earlier session,
 	// before anything can be edited.
 	Pending      bool
@@ -50,8 +51,9 @@ func (a *App) refresh(s *session) {
 		return
 	}
 	w := s.ws
-	v := projectView{Name: filepath.Base(s.root), Counts: w.Counts(), Renames: len(w.Renames()),
-		CanUndo: w.CanUndo(), CanRedo: w.CanRedo(), Broken: brokenText(w.Broken())}
+	renames := w.Renames()
+	v := projectView{Name: filepath.Base(s.root), Counts: w.Counts(), Renames: len(renames),
+		CanUndo: w.CanUndo(), CanRedo: w.CanRedo(), Broken: brokenText(w.Broken()), Lock: w.RemovalLock()}
 	draft, pending := w.Draft()
 	v.Pending, v.SavedAt, v.FilesChanged = pending, draft.SavedAt, draft.FilesChanged
 	if err := w.DraftError(); err != nil {
@@ -68,8 +70,11 @@ func (a *App) refresh(s *session) {
 	a.showFilters(v)
 	a.showKeys(s)
 	a.showExpressions(s)
+	a.showRenames(renames)
 	a.post(a.showDetail)
 	a.post(a.showExpression)
+	a.post(a.showRename)
+	a.post(func(*fluidui.UI) { a.checkRemoved() })
 }
 
 // resetPage forgets what the page showed of the project before.
@@ -78,6 +83,7 @@ func (a *App) resetPage() {
 	a.search.Set("")
 	a.selected.Set(selection{})
 	a.expression.Set("")
+	a.renames.selected.Set(renameRow{})
 	a.info.Set("")
 	a.translation.reset()
 	for _, open := range a.dialogs() {
@@ -87,7 +93,7 @@ func (a *App) resetPage() {
 
 // dialogs returns the state of every dialog over the page.
 func (a *App) dialogs() []*fluidui.Property[bool] {
-	return []*fluidui.Property[bool]{a.askDiscard, a.newKey.open, a.askSingular, a.translation.ask, a.translation.noKey}
+	return []*fluidui.Property[bool]{a.askDiscard, a.newKey.open, a.askSingular, a.unused.askBroken, a.translation.ask, a.translation.noKey}
 }
 
 // ready reports whether the page can be used now.
@@ -114,8 +120,6 @@ func (a *App) workspacePage() fluidui.Element {
 	rescan := func(id string) fluidui.Element {
 		return fluidui.Button(lokyn.L("Rescan")).ID(id).Variant(fluidui.Outline).OnClick(a.rescanNow)
 	}
-	later := fluidui.Computed(a.filter, isLater)
-	list := fluidui.Computed(a.filter, func(id string) bool { return !isLater(id) })
 	locked := fluidui.Computed2(a.filter, a.view, func(id string, v projectView) string {
 		if id != filterExpressions {
 			return ""
@@ -138,15 +142,16 @@ func (a *App) workspacePage() fluidui.Element {
 			notice("left-out", fluidui.ToneWarning, text(func(v projectView) string { return v.LeftOut })),
 			a.translationPanel(),
 			notice("locked", fluidui.ToneNone, locked),
+			a.unusedPanel(),
 			fluidui.FlexRow(
 				a.filterPanel(),
 				fluidui.FlexRow(
 					a.listPanel(),
 					a.detailPanel().BindVisible(a.showsKeys()),
-					a.expressionPanel().BindVisible(a.showsExpressions()),
+					a.expressionPanel().BindVisible(a.shows(filterExpressions)),
+					a.renamePanel().BindVisible(a.shows(filterRenames)),
 				).Gap(16).Grow(1).Basis(fluidui.Px(0)).
-					MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)).BindVisible(list),
-				a.laterPanel().BindVisible(later),
+					MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)),
 			).ID(panels).Gap(16).Fluid().Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(minPageHeight)),
 		).Gap(12).Fluid().Grow(1).BindVisible(a.decided()),
 	).Gap(12).Padding(16, 16, 16, 16).Fluid().MinHeight(fluidui.Percent(100))).Fill().WithBeforeLayout(a.fitPanels)

@@ -80,6 +80,8 @@ type App struct {
 	toReveal       atomic.Bool // The list has to scroll to the selected key.
 	detail         keyDetail   // Belongs to the UI thread, except its properties.
 	askSingular    *fluidui.Property[bool]
+	unused         unusedKeys
+	renames        renameView
 	newKey         newKeyForm
 	translation    translation
 
@@ -150,6 +152,8 @@ func New(c Config) *App {
 		info:         fluidui.NewProperty(""),
 		detail:       newKeyDetail(),
 		askSingular:  fluidui.NewProperty(false),
+		unused:       newUnusedKeys(),
+		renames:      newRenameView(),
 		leaveNote:    fluidui.NewProperty(""),
 		newKey:       newNewKeyForm(),
 		translation:  newTranslation(),
@@ -178,6 +182,7 @@ func New(c Config) *App {
 		a.info.Set("")
 		show()
 		a.post(a.showExpression)
+		a.post(a.showRename)
 	})
 	a.search.Watch(func(string) { a.info.Set(""); show() })
 	a.selected.Watch(func(selection) {
@@ -189,6 +194,10 @@ func New(c Config) *App {
 		a.info.Set("")
 		show()
 		a.post(a.showExpression)
+	})
+	a.renames.selected.Watch(func(renameRow) {
+		a.info.Set("")
+		a.post(a.showRename)
 	})
 	a.showRecent(c.Settings.Recent)
 	return a
@@ -233,6 +242,7 @@ func (a *App) Content() fluidui.Element {
 		).Fluid().MinHeight(fluidui.Percent(100))).Fill(),
 		a.discardDialog(),
 		a.singularDialog(),
+		a.brokenDialog(),
 		a.newKeyDialog(),
 		a.translationDialog(),
 		a.noDeepLDialog(),

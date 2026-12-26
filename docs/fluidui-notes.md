@@ -454,6 +454,19 @@ frames, so what a short goroutine sets is in it.
 - A list and a bound text can show a change one frame after `WithBeforeLayout` sees it in the
   app's data. So "it is on screen" is true only from the next frame on.
 - A key that closes the choices of a combobox does not arrive in `UI.OnKey`, so the app
-  cannot tell whether a click or a key closed them.
+  cannot tell whether a click or a key closed them. A click on a choice does call
+  `OnCommit`, with the pointer inside the choices. By then these are smaller, so note
+  `UI.Bounds("<id>::popover")` in each frame before.
 - A handler that calls `Post` runs later than the click, and a selected `Property` changes at
   once. So note in the handler what is on screen, and compare before acting on it.
+- `Widget.Bounds` is relative to the parent. `UI.Bounds(id)` and `Inspect` give the place in
+  the window.
+
+## Findings of the screens for unused keys, renames and problems (run in tests, read)
+
+- `Property.Set` compares deeply, through pointers. A value that leads to the open project
+  would be read while a scan changes it: hold an ID instead. An equal value keeps the old
+  one, also the old pointer.
+- The description of a dialog shows line breaks as spaces.
+- A test can draw a picture without a window: `Renderer.Fill`, `UI.Draw`, `Renderer.Image`.
+- Speed tests must not call `t.Parallel`. Tests with a window of their own can.
