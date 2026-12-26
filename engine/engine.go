@@ -92,6 +92,9 @@ const (
 	VariableUnresolved VariableStatus = "unresolved"
 	VariableLinked     VariableStatus = "linked"
 	VariableIgnored    VariableStatus = "ignored"
+	// VariableReview is a link or ignore decision that may have been made for
+	// other code. Until the user confirms it, its links stay active.
+	VariableReview VariableStatus = "review"
 )
 
 type Project struct {
@@ -104,6 +107,9 @@ type Project struct {
 	VarsKeysLink map[Var]Keys
 	// Ignoring must be explicit; an empty link list is unresolved.
 	VarsIgnored map[Var]bool
+	// VarsFingerprint holds the Fingerprint of the code each link or ignore
+	// decision was made for. Decisions made in the CLI have none.
+	VarsFingerprint map[Var]string `json:",omitempty"`
 
 	// storedLocation is the LocationPath of the project file, which in memory is
 	// replaced by the absolute opened folder. It is written back so that a

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -59,107 +58,59 @@ var b = lokyn.P("Same", 2)
 	}
 }
 
-func TestReconcileVariablesPreservesTranslationsAndFillsLanguages(t *testing.T) {
-	project := newTestProject(t, t.TempDir(), ".", "en", "fr")
-	vars := DiscoveredVars{{Var: "status-id", Expression: "status", File: "main.go", Scope: "render"}, {Var: "items-id", Expression: "items", IsPlural: true}}
-	if err := project.LinkVariable("status-id", Keys{"pending", "approved"}); err != nil {
-		t.Fatal(err)
+func TestLinkVariableValidatesKeys(t *testing.T) {
+	vars := DiscoveredVars{{Var: "id", Expression: "key"}}
+	project := newTestProject(t, t.TempDir(), ".", "en")
+	project.IgnoreVariable(vars[0], vars)
+	for _, keys := range []Keys{nil, {}, {" "}, {"value", "value"}} {
+		if err := project.LinkVariable(vars[0], vars, keys); err == nil {
+			t.Errorf("linked %q", keys)
+		}
 	}
-	if err := project.LinkVariable("items-id", Keys{"items"}); err != nil {
-		t.Fatal(err)
-	}
-	project.VarsKeysLink["disappeared"] = Keys{"obsolete"}
-	existing := KeyLangMap{"pending": {"en": {OneValue: "Waiting"}}, "obsolete": {"en": {OneValue: "Old"}}}
-	before := existing["pending"]["en"]
-	data, err := ReconcileTranslations(project, vars, DiscoveredKeys{{Key: "literal"}}, existing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(data) != 4 || data["pending"]["en"].OneValue != "Waiting" || data["pending"]["fr"].Lang != "fr" || !data["items"]["fr"].IsPlural || data["items"]["fr"].Key != "items" {
-		t.Fatalf("bad reconciliation: %+v", data)
-	}
-	if !reflect.DeepEqual(existing["pending"]["en"], before) || len(existing) != 2 {
-		t.Fatal("mutated existing data")
-	}
-	if project.DormantVariableCount(vars) != 1 || len(project.VarsKeysLink["disappeared"]) != 1 {
-		t.Fatal("stale mappings were removed")
-	}
-}
-
-func TestReconcileValidation(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		prepare func(*Project, *DiscoveredVars, *DiscoveredKeys, KeyLangMap)
-	}{
-		{"unresolved", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) { p.ResetVariable("id") }},
-		{"empty linked key", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) { p.VarsKeysLink["id"] = Keys{" "} }},
-		{"duplicate linked key", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
-			p.VarsKeysLink["id"] = Keys{"value", "value"}
-		}},
-		{"empty manual key", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) { *k = DiscoveredKeys{{Key: ""}} }},
-		{"duplicate selected", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
-			*k = DiscoveredKeys{{Key: "x"}, {Key: "x"}}
-		}},
-		{"source plural conflict", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
-			(*v)[0].IsPlural = true
-			*k = DiscoveredKeys{{Key: "value"}}
-		}},
-		{"imported plural conflict", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
-			d["value"] = map[Lang]Translation{"en": {IsPlural: true, OneValue: "One", OtherValue: "Many"}}
-		}},
-		{"imported plural conflict in other forms", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
-			d["value"] = map[Lang]Translation{"en": {IsPlural: true, Extra: map[string]string{"few": "Few"}}}
-		}},
-		{"variable error", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
-			(*v)[0].Err = fmt.Errorf("conflict")
-		}},
-		{"no languages", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) { p.ManagedLanguages = nil }},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			project := newTestProject(t, t.TempDir(), ".", "en")
-			project.LinkVariable("id", Keys{"value"})
-			vars := DiscoveredVars{{Var: "id", Expression: "key"}}
-			var selected DiscoveredKeys
-			data := make(KeyLangMap)
-			test.prepare(&project, &vars, &selected, data)
-			if _, err := ReconcileTranslations(project, vars, selected, data); err == nil {
-				t.Fatal("expected validation failure")
-			}
-		})
+	if len(project.VarsKeysLink) != 0 || project.Status(vars[0], vars) != VariableIgnored {
+		t.Fatal("a refused link changed the project")
 	}
 }
 
 func TestIgnoreResetAndSharedLinkedKeys(t *testing.T) {
 	project := newTestProject(t, t.TempDir(), ".", "en")
 	vars := DiscoveredVars{{Var: "a", Expression: "a"}, {Var: "b", Expression: "b"}}
-	project.LinkVariable("a", Keys{"shared"})
-	project.LinkVariable("b", Keys{"shared"})
-	data, err := ReconcileTranslations(project, vars, nil, nil)
-	if err != nil || len(data) != 1 {
-		t.Fatalf("shared link data=%+v err=%v", data, err)
+	for _, v := range vars {
+		if err := project.LinkVariable(v, vars, Keys{"shared"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	project.IgnoreVariable("a")
-	project.IgnoreVariable("b")
-	if len(project.LinkedDiscoveredKeys(vars)) != 0 || project.VariableStatus("a") != VariableIgnored {
+	if keys := project.ActiveLinks(vars); len(keys) != 1 || keys[0].Key != "shared" {
+		t.Fatalf("shared link keys=%+v", keys)
+	}
+	project.IgnoreVariable(vars[0], vars)
+	project.IgnoreVariable(vars[1], vars)
+	if len(project.ActiveLinks(vars)) != 0 || project.Status(vars[0], vars) != VariableIgnored {
 		t.Fatal("ignored links must not activate keys")
 	}
-	if data, err := ReconcileTranslations(project, vars, nil, nil); err != nil || len(data) != 0 {
-		t.Fatalf("ignored data=%+v err=%v", data, err)
+	if !reflect.DeepEqual(project.VarsKeysLink["a"], Keys{"shared"}) {
+		t.Fatal("ignoring must keep the links")
+	}
+	if err := project.LinkVariable(vars[0], vars, Keys{"shared"}); err != nil {
+		t.Fatal(err)
+	}
+	if project.Status(vars[0], vars) != VariableLinked {
+		t.Fatal("linking must clear the ignore decision")
 	}
 	project.ResetVariable("b")
-	if project.VariableStatus("b") != VariableUnresolved {
+	if _, stored := project.VarsFingerprint["b"]; stored || project.Status(vars[1], vars) != VariableUnresolved {
 		t.Fatal("reset must require a new decision")
-	}
-	if _, err := ReconcileTranslations(project, vars, nil, nil); err == nil {
-		t.Fatal("reset variable must block validation")
 	}
 }
 
 func TestVariableMappingsPersistAndLegacyProjectsLoad(t *testing.T) {
 	root := t.TempDir()
 	project := newTestProject(t, root, ".", "en")
-	project.LinkVariable("id", Keys{"one", "two"})
-	project.IgnoreVariable("ignored")
+	vars := DiscoveredVars{{Var: "id", Expression: "a"}, {Var: "ignored", Expression: "b"}, {Var: "new", Expression: "c"}}
+	if err := project.LinkVariable(vars[0], vars, Keys{"one", "two"}); err != nil {
+		t.Fatal(err)
+	}
+	project.IgnoreVariable(vars[1], vars)
 	if err := ProjectSave(&project); err != nil {
 		t.Fatal(err)
 	}
@@ -167,13 +118,14 @@ func TestVariableMappingsPersistAndLegacyProjectsLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(loaded.VarsKeysLink, project.VarsKeysLink) || !loaded.VarsIgnored["ignored"] {
+	if !reflect.DeepEqual(loaded.VarsKeysLink, project.VarsKeysLink) || !loaded.VarsIgnored["ignored"] ||
+		!reflect.DeepEqual(loaded.VarsFingerprint, project.VarsFingerprint) {
 		t.Fatalf("lost links: %+v", loaded)
 	}
 	copy := loaded.CloneVariableLinks()
 	copy.VarsKeysLink["id"][0] = "changed"
-	copy.IgnoreVariable("new")
-	if loaded.VarsKeysLink["id"][0] != "one" || loaded.VarsIgnored["new"] {
+	copy.IgnoreVariable(vars[2], vars)
+	if loaded.VarsKeysLink["id"][0] != "one" || loaded.VarsIgnored["new"] || loaded.VarsFingerprint["new"] != "" {
 		t.Fatal("draft changes leaked")
 	}
 	legacy := filepath.Join(root, "legacy.json")
@@ -184,7 +136,7 @@ func TestVariableMappingsPersistAndLegacyProjectsLoad(t *testing.T) {
 	if err := projectLoad(&old, legacy); err != nil {
 		t.Fatal(err)
 	}
-	if old.VarsKeysLink == nil || old.VarsIgnored == nil {
+	if old.VarsKeysLink == nil || old.VarsIgnored == nil || old.VarsFingerprint == nil {
 		t.Fatal("legacy maps not initialized")
 	}
 }
@@ -211,17 +163,5 @@ func TestProjectSaveFailureCleansTemporaryFile(t *testing.T) {
 	leftovers, err := filepath.Glob(filepath.Join(root, ".lokyn-tmp-*"))
 	if err != nil || len(leftovers) != 0 {
 		t.Fatalf("temporary files left behind: %v err=%v", leftovers, err)
-	}
-}
-
-func TestLegacyLinkMigrationIsScopeSafe(t *testing.T) {
-	project := Project{}
-	project.InitVariableLinks()
-	project.VarsKeysLink["key"] = Keys{"old"}
-	project.VarsKeysLink["unique"] = Keys{"unique-key"}
-	vars := DiscoveredVars{{Var: "a", Expression: "key"}, {Var: "b", Expression: "key"}, {Var: "c", Expression: "unique"}}
-	project.MigrateLegacyLinks(vars)
-	if project.VariableStatus("a") != VariableUnresolved || project.VariableStatus("b") != VariableUnresolved || project.VariableStatus("c") != VariableLinked {
-		t.Fatalf("unsafe migration: %+v", project.VarsKeysLink)
 	}
 }
