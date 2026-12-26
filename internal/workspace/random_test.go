@@ -74,6 +74,13 @@ func (m *model) edits(langs []string) bool {
 	})
 }
 
+// inNoFile reports whether texts came along to a folder without a file for them.
+func (m *model) inNoFile(langs []string) bool {
+	return slices.ContainsFunc(langs, func(lang string) bool {
+		return !m.present[lang] && slices.ContainsFunc(modelKeys, func(key string) bool { return m.view[cell{lang, key}] != "" })
+	})
+}
+
 func (m *model) changedOutside() bool {
 	return slices.ContainsFunc(m.langs, func(lang string) bool { return m.disk(lang) != m.known[lang] })
 }
@@ -132,7 +139,7 @@ func (m *model) step() {
 		log("update to %s %v", dir, langs)
 		err := m.w.UpdateProject(dir, langs)
 		removed := slices.DeleteFunc(slices.Clone(m.langs), func(lang string) bool { return slices.Contains(langs, lang) })
-		if m.edits(removed) {
+		if m.edits(removed) || m.inNoFile(removed) {
 			requireError(m.t, err, ErrUnexported)
 			return
 		}

@@ -83,9 +83,12 @@ func TestCarriedTextsAlone(t *testing.T) {
 	w = crash(t, w)
 	must(t, w.RestoreDraft())
 	requireTexts(t, w, "a", "en=OLD fr=F")
-	must(t, w.UpdateProject("new", []string{"en"})) // Nobody edited the French text.
+	// Nobody edited the French text, but no file of this folder has it.
+	requireError(t, w.UpdateProject("new", []string{"en"}), ErrUnexported)
 	must(t, w.Export(false))
+	must(t, w.UpdateProject("new", []string{"en"}))
 	requireFile(t, root, "new/en.json", indented(`"a": "OLD"`))
+	requireFile(t, root, "new/fr.json", indented(`"a": "F"`))
 	requireDirty(t, w, false)
 }
 

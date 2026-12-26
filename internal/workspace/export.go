@@ -1,11 +1,17 @@
 package workspace
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 
 	"github.com/halsten-dev/lokyn-app/engine"
 )
+
+// ErrReportOutdated refuses an export that would not be the one that the user confirmed.
+var ErrReportOutdated = errors.New("what the export does has changed since it was shown")
 
 // ExportReport tells what the user should know before an export.
 type ExportReport struct {
@@ -16,27 +22,50 @@ type ExportReport struct {
 	// EmptyManual holds the keys made by hand that nothing uses and that have no text.
 	// The files cannot hold them, so they are gone when the project is next opened.
 	EmptyManual []engine.Key
-	Broken      []engine.BrokenFile
-	Missing     int // How many keys lack a text.
+	// LeftOut holds the earlier edits that could not be restored. The export ends the
+	// draft, which is the only place that has them.
+	LeftOut []LeftOut
+	Broken  []engine.BrokenFile
+	Missing int // How many keys lack a text.
 	// ChangedOnDisk holds the files that are not what they were when they were
 	// loaded, relative to the project and slash-separated.
 	ChangedOnDisk []string
+
+	disk engine.Stamps // What the files held. Nil if they could not be read.
 }
 
 // NeedsConfirmation reports whether to ask the user before the export. Missing texts
 // are no reason.
 func (r ExportReport) NeedsConfirmation() bool {
-	return len(r.Unresolved)+len(r.Review)+len(r.Problems)+len(r.NoOne)+len(r.EmptyManual)+len(r.Broken)+len(r.ChangedOnDisk) > 0
+	return len(r.Unresolved)+len(r.Review)+len(r.Problems)+len(r.NoOne)+len(r.EmptyManual)+len(r.LeftOut)+len(r.Broken)+len(r.ChangedOnDisk) > 0
+}
+
+// sameAs reports whether the user would have to confirm the same. The files are not
+// compared: the export does that when it replaces them.
+func (r ExportReport) sameAs(other ExportReport) bool {
+	return reflect.DeepEqual(r.Unresolved, other.Unresolved) && reflect.DeepEqual(r.Review, other.Review) &&
+		slices.Equal(r.Problems, other.Problems) && slices.Equal(r.NoOne, other.NoOne) &&
+		slices.Equal(r.EmptyManual, other.EmptyManual) && reflect.DeepEqual(r.LeftOut, other.LeftOut) &&
+		slices.EqualFunc(r.Broken, other.Broken, func(a, b engine.BrokenFile) bool {
+			return a.File == b.File && fmt.Sprint(a.Err) == fmt.Sprint(b.Err)
+		})
 }
 
 // CheckExport tells what an export would do now. It writes nothing. If the files
 // cannot be read, the rest of the report is still complete.
 func (w *Workspace) CheckExport() (ExportReport, error) {
-	changed, err := w.changedOnDisk()
+	changed, disk, err := w.changedOnDisk()
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	r := ExportReport{Broken: slices.Clone(w.found.Broken), Missing: w.keyIndex().counts.Missing, ChangedOnDisk: changed}
+	r := w.report()
+	r.ChangedOnDisk, r.disk = changed, disk
+	return r, err
+}
+
+// report is everything of a report but the files. Called with mu.
+func (w *Workspace) report() ExportReport {
+	r := ExportReport{Broken: slices.Clone(w.found.Broken), LeftOut: w.leftOut(), Missing: w.keyIndex().counts.Missing}
 	for _, row := range w.expressions("") {
 		switch row.Status {
 		case engine.VariableUnresolved:
@@ -59,11 +88,12 @@ func (w *Workspace) CheckExport() (ExportReport, error) {
 			r.NoOne = append(r.NoOne, row.Key)
 		}
 	}
-	return r, err
+	return r
 }
 
-// changedOnDisk compares the project's files with what was loaded or written.
-func (w *Workspace) changedOnDisk() ([]string, error) {
+// changedOnDisk compares the project's files with what was loaded or written. It also
+// returns what they hold now.
+func (w *Workspace) changedOnDisk() ([]string, engine.Stamps, error) {
 	w.filing.Lock()
 	defer w.filing.Unlock()
 	w.mu.Lock()
@@ -71,17 +101,17 @@ func (w *Workspace) changedOnDisk() ([]string, error) {
 	w.mu.Unlock()
 	paths, err := engine.FilePaths(&project)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now, err := engine.Stamp(&project)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	changed := engine.ChangedFiles(stamps, now, paths)
 	for i, path := range changed {
 		changed[i] = w.relative(path)
 	}
-	return changed, nil
+	return changed, now, nil
 }
 
 func (w *Workspace) relative(path string) string {
@@ -111,19 +141,42 @@ func (w *Workspace) file(operation func() (bool, error)) error {
 // with ErrTranslating while a translation runs. Edits made meanwhile are kept, but not
 // exported. Undo and redo stay available.
 func (w *Workspace) Export(overwrite bool) error {
+	return w.export(func() (engine.Stamps, error) {
+		if overwrite {
+			return nil, nil
+		}
+		return w.stamps, nil
+	})
+}
+
+// ExportReported is Export for a user who has seen a report of CheckExport. It replaces
+// the files that the report names as changed, but only while they hold what they held
+// then: otherwise the error is ErrChangedOnDisk. If anything else to confirm is different
+// by now, it is ErrReportOutdated. In both cases nothing is written.
+func (w *Workspace) ExportReported(seen ExportReport) error {
+	return w.export(func() (engine.Stamps, error) {
+		if seen.disk == nil || !seen.sameAs(w.report()) {
+			return nil, fmt.Errorf("%w; nothing was written", ErrReportOutdated)
+		}
+		return seen.disk, nil
+	})
+}
+
+// export writes the current state if allowed agrees, which is called with mu and returns
+// what the files must hold, or nil if that does not matter.
+func (w *Workspace) export(allowed func() (engine.Stamps, error)) error {
 	return w.file(func() (bool, error) {
 		w.mu.Lock()
 		if w.translating {
 			w.mu.Unlock()
 			return false, ErrTranslating
 		}
+		expected, err := allowed()
 		exported := w.current
 		project := w.projectWithLinks()
-		expected := w.stamps
 		w.mu.Unlock()
-
-		if overwrite {
-			expected = nil
+		if err != nil {
+			return false, err
 		}
 		stamps, err := w.writeFiles(&project, exported.translations(project.ManagedLanguages), expected)
 		if err != nil {

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -8,20 +9,37 @@ import (
 	"github.com/halsten-dev/lokyn-app/engine"
 )
 
+// ErrProjectChanged refuses settings that were chosen for others than there are now.
+var ErrProjectChanged = errors.New("the project settings have changed since they were shown")
+
 // UpdateProject changes the export folder and the languages, the first of which is
 // the main one, and saves them at once. Other edits stay unexported.
 //
 // The files that the project manages from now on are loaded; edits of their texts are
 // kept. If the new folder has no file for a language, or a blank one, its texts come
-// along and have to be exported. Edits can still be undone, but not redone. The file of a language that is removed stays, but if that language has
-// unexported texts, nothing changes and the error is ErrUnexported. The error is
-// ErrChangedOnDisk if the project file was changed outside, and ErrTranslating while a
-// translation runs.
+// along and have to be exported. Edits can still be undone, but not redone.
+//
+// The file of a language that is removed stays. If texts of that language are not exported,
+// nothing changes and the error is ErrUnexported. The error is ErrChangedOnDisk if the
+// project file was changed outside, and ErrTranslating while a translation runs.
 func (w *Workspace) UpdateProject(exportDir string, langs []string) error {
+	return w.updateProject(nil, exportDir, langs)
+}
+
+// ChangeProject is UpdateProject for a user who has seen the settings of was. If they are
+// others by now, nothing changes and the error is ErrProjectChanged.
+func (w *Workspace) ChangeProject(was engine.Project, exportDir string, langs []string) error {
+	return w.updateProject(&was, exportDir, langs)
+}
+
+func (w *Workspace) updateProject(was *engine.Project, exportDir string, langs []string) error {
 	return w.file(func() (bool, error) {
 		w.mu.Lock()
 		old, stamps, saved, base, present := w.projectWith(w.saved.links), w.stamps, w.saved, w.base, w.present
 		w.mu.Unlock()
+		if was != nil && (was.ExportDir != old.ExportDir || !slices.Equal(was.ManagedLanguages, old.ManagedLanguages)) {
+			return false, ErrProjectChanged
+		}
 
 		next, err := old.WithSettings(exportDir, langs)
 		if err != nil {
@@ -99,8 +117,10 @@ func (w *Workspace) stopManaging(removed, kept []engine.Lang) error {
 	maps.Copy(keys, w.current.keys)
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
 		for _, lang := range removed {
-			// Texts that were removed count as well: the file would keep them.
-			if !sameText(w.current.keys[key].textIn(lang), w.base.keys[key].textIn(lang)) {
+			// Texts that were removed count as well: the file would keep them. So do those
+			// that came along to a folder without a file, which nobody edited.
+			text := w.current.keys[key].textIn(lang)
+			if !sameText(text, w.base.keys[key].textIn(lang)) || !sameText(text, w.saved.keys[key].textIn(lang)) {
 				return fmt.Errorf("language %q, key %q: %w; export or undo them before removing the language", lang, key, ErrUnexported)
 			}
 		}

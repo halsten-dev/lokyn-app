@@ -116,25 +116,25 @@ func (w *Workspace) findDraft() {
 	hash := sha256.Sum256([]byte(d.project))
 	d.path = filepath.Join(w.options.DraftDir, hex.EncodeToString(hash[:])+".json")
 	d.synced = w.version()
+	d.pending, d.blocked, d.foundErr = d.look()
+}
 
+// look reads the draft file. If the file must stay as it is, blocked is true.
+func (d *draftKeeper) look() (pending *draftFile, blocked bool, problem error) {
 	content, err := os.ReadFile(d.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return
+		return nil, false, nil
 	}
 	if err != nil {
-		d.blocked = true
-		d.foundErr = fmt.Errorf("recovery draft: %w; unexported edits are not saved for recovery until the file can be read", err)
-		return
+		return nil, true, fmt.Errorf("recovery draft: %w; unexported edits are not saved for recovery until the file can be read", err)
 	}
 	// The version decides how to read the rest.
 	var head struct{ Version int }
 	var draft draftFile
 	err = json.Unmarshal(content, &head)
 	if err == nil && head.Version > draftVersion {
-		d.blocked = true
-		d.foundErr = fmt.Errorf("recovery draft %s was written by a newer version of the app; open the project with that one. "+
+		return nil, true, fmt.Errorf("recovery draft %s was written by a newer version of the app; open the project with that one. "+
 			"Until then, unexported edits are not saved for recovery", d.path)
-		return
 	}
 	if err == nil {
 		err = json.Unmarshal(content, &draft)
@@ -143,28 +143,104 @@ func (w *Workspace) findDraft() {
 		err = errors.New("it has no known version")
 	}
 	if err != nil {
-		d.setAside(err)
-		return
+		blocked, err = d.setAside(err)
+		return nil, blocked, err
 	}
 	if draft.Project != d.project {
-		d.blocked = true
-		d.foundErr = fmt.Errorf("recovery draft %s is for another project, %s; move it away to have unexported edits saved for recovery", d.path, draft.Project)
-		return
+		return nil, true, fmt.Errorf("recovery draft %s is for another project, %s; move it away to have unexported edits saved for recovery", d.path, draft.Project)
 	}
-	d.pending = &draft
+	return &draft, false, nil
 }
 
 // setAside keeps a corrupt draft, from which some text can perhaps still be read, but
-// makes way for the next one.
-func (d *draftKeeper) setAside(reason error) {
+// makes way for the next one. If it cannot, blocked is true.
+func (d *draftKeeper) setAside(reason error) (blocked bool, problem error) {
 	kept := strings.TrimSuffix(d.path, ".json") + ".corrupt"
 	if err := os.Rename(d.path, kept); err != nil {
-		d.blocked = true
-		d.foundErr = fmt.Errorf("recovery draft %s is corrupt (%w) and cannot be moved: %w; move it away to have unexported edits saved for recovery",
+		return true, fmt.Errorf("recovery draft %s is corrupt (%w) and cannot be moved: %w; move it away to have unexported edits saved for recovery",
 			d.path, reason, err)
-		return
 	}
-	d.foundErr = fmt.Errorf("recovery draft is corrupt and cannot be restored: %w; it is kept in %s", reason, kept)
+	return false, fmt.Errorf("recovery draft is corrupt and cannot be restored: %w; it is kept in %s", reason, kept)
+}
+
+// DraftBlocked reports whether no edit is protected because of a file that is there in place
+// of the draft. RetryDraft and SetDraftAside can change that.
+func (w *Workspace) DraftBlocked() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.draft.blocked
+}
+
+// RetryDraft looks for the draft of an earlier session again, if that was not possible when
+// the project was opened. The error is that of DraftError if it still is not. With edits it
+// is ErrUnexported, since the earlier ones come first.
+func (w *Workspace) RetryDraft() error {
+	d := &w.draft
+	err := func() error {
+		d.working.Lock()
+		defer d.working.Unlock()
+		allowed := func() error {
+			if w.current != w.saved {
+				return fmt.Errorf("%w; export or undo them before looking for the draft", ErrUnexported)
+			}
+			return nil
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !d.blocked || d.closed {
+			return nil
+		}
+		if err := allowed(); err != nil {
+			return err
+		}
+		w.mu.Unlock()
+		pending, blocked, problem := d.look()
+		w.mu.Lock()
+		if err := allowed(); err != nil && pending != nil {
+			return err // It stays where it is.
+		}
+		d.pending, d.blocked, d.foundErr, d.synced = pending, blocked, problem, version{}
+		w.scheduleDraft()
+		return problem
+	}()
+	w.notify()
+	return err
+}
+
+// SetDraftAside renames the file that blocks the draft, whatever it is, so that edits are
+// protected from now on. It deletes nothing, since nobody knows what is in it, and returns
+// the new name, or "" if there was nothing to rename.
+func (w *Workspace) SetDraftAside() (kept string, err error) {
+	d := &w.draft
+	kept, err = func() (string, error) {
+		d.working.Lock()
+		defer d.working.Unlock()
+		if !w.DraftBlocked() {
+			return "", nil
+		}
+		base := strings.TrimSuffix(d.path, ".json") + ".corrupt"
+		kept := base
+		for i := 2; ; i++ {
+			if _, err := os.Lstat(kept); errors.Is(err, fs.ErrNotExist) {
+				break
+			} else if err != nil {
+				return "", fmt.Errorf("recovery draft: %w; check the folder and try again", err)
+			}
+			kept = fmt.Sprintf("%s-%d", base, i)
+		}
+		if err := os.Rename(d.path, kept); errors.Is(err, fs.ErrNotExist) {
+			kept = ""
+		} else if err != nil {
+			return "", fmt.Errorf("recovery draft: %w; move the file away yourself, then try again", err)
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		d.blocked, d.foundErr, d.synced = false, nil, version{}
+		w.scheduleDraft()
+		return kept, nil
+	}()
+	w.notify()
+	return kept, err
 }
 
 // DraftError tells what is wrong with the recovery draft, or nil: one that could not be
@@ -253,6 +329,10 @@ func (w *Workspace) RestoreDraft() error {
 func (w *Workspace) LeftOut() []LeftOut {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.leftOut()
+}
+
+func (w *Workspace) leftOut() []LeftOut {
 	if w.draft.leftOut == nil {
 		return nil
 	}
@@ -329,8 +409,10 @@ func (w *Workspace) DiscardDraft() error {
 	return err
 }
 
+var removeFile = os.Remove // Replaced by tests, to do something meanwhile.
+
 func removeDraft(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := removeFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("removing the recovery draft: %w; delete the file", err)
 	}
 	return nil

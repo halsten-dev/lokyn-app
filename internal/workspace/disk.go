@@ -12,19 +12,31 @@ import (
 // Reload reads the project's files again and drops the edits that are not exported,
 // with their draft, as well as undo and redo. If a file cannot be read, nothing
 // changes. It is refused with ErrTranslating while a translation runs.
-func (w *Workspace) Reload() error {
+func (w *Workspace) Reload() error { return w.reload(func() error { return nil }) }
+
+// reload is Reload if allowed agrees, which is called with mu.
+func (w *Workspace) reload(allowed func() error) error {
+	check := func() error {
+		if w.translating {
+			return ErrTranslating
+		}
+		return allowed()
+	}
 	return w.file(func() (bool, error) {
-		if w.isTranslating() {
-			return false, ErrTranslating
+		w.mu.Lock()
+		err := check()
+		w.mu.Unlock()
+		if err != nil {
+			return false, err
 		}
 		files, err := w.read()
 		if err != nil {
 			return false, err
 		}
 		w.mu.Lock()
-		if w.translating {
+		if err := check(); err != nil { // An edit can arrive while the files are read.
 			w.mu.Unlock()
-			return false, ErrTranslating
+			return false, err
 		}
 		w.readopt(files)
 		w.draft.leftOut = nil
@@ -32,12 +44,6 @@ func (w *Workspace) Reload() error {
 		_, _ = w.syncDraft(false) // DraftError tells if this fails.
 		return true, nil
 	})
-}
-
-func (w *Workspace) isTranslating() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.translating
 }
 
 // CheckDisk reports whether the project's files differ from what was loaded or
