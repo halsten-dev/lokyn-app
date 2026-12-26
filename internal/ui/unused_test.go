@@ -270,6 +270,15 @@ func TestUnusedUndoRefused(t *testing.T) {
 	if a.text("old b", "fr") != "new" || !strings.Contains(x.find("remove-note").Text, "not brought back") {
 		t.Errorf("nothing tells that the keys stay removed: %q", x.find("remove-note").Text)
 	}
+	second := newProject(t, "second") // There it would be false.
+	write(t, second, threeUnused)
+	a.OpenProject(second)
+	x.waitProject("second")
+	x.filter("Unused")
+	x.waitOn(unusedPart)
+	if text := x.find("remove-note").Text; text != "" {
+		t.Errorf("the next project says %q", text)
+	}
 }
 
 func TestUnusedSpeed(t *testing.T) {

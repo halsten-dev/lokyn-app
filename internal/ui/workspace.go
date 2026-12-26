@@ -85,6 +85,7 @@ func (a *App) resetPage() {
 	a.expression.Set("")
 	a.renames.selected.Set(renameRow{})
 	a.unused.noList()
+	a.unused.note.Set("")
 	a.info.Set("")
 	a.translation.reset()
 	for _, open := range a.dialogs() {

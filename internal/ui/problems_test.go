@@ -26,6 +26,21 @@ func TestProblemSingularLosesTexts(t *testing.T) {
 	if got := x.find("problem-uses").Text; !strings.Contains(got, "singular:\na.go:6") || !strings.Contains(got, "plural:\na.go:7") {
 		t.Errorf("the uses are %q", got)
 	}
+	x.pass(700 * ms)
+	x.doubleClick(singularButton)
+	x.waitOn("singular-confirm")
+	x.pass(700 * ms)
+	x.tap(5, 5) // Outside. Only Escape and the buttons close it.
+	x.settle()
+	x.key(fluidui.KeyTab, plain)
+	if !x.on("singular-confirm") || !a.askSingular.Get() {
+		t.Fatal("a double click closes the question")
+	}
+	x.key(fluidui.KeyEscape, plain)
+	if a.askSingular.Get() {
+		t.Error("Escape does not close the question")
+	}
+	x.pass(700 * ms)
 	x.click(singularButton)
 	x.waitOn("singular-confirm")
 	if !x.sees("many things") || !x.sees("some things") || a.text("k", "en") != "a thing|many things" {

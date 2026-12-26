@@ -144,7 +144,7 @@ func (a *App) singularDialog() fluidui.Element {
 	c := &a.detail.choice
 	confirm := fluidui.Button(lokyn.L("Make singular")).ID("singular-confirm").Variant(fluidui.Destructive).OnClick(a.makeSingular)
 	confirm.Widget.OnPointer = a.notePress
-	return fluidui.Dialog( // An alert dialog can hold only buttons.
+	return question(
 		smallText("singular-note", c.askedNow),
 		scrollingText("singular-lost", c.lost),
 		fluidui.FlexRow(

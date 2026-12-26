@@ -95,6 +95,12 @@ func onRowKey(list fluidui.Element, wanted fluidui.Key, do func(ui *fluidui.UI, 
 	})
 }
 
+// question is a dialog in which the user decides something. A press outside does not close it,
+// since the second click of a double click lands there. An AlertDialog can hold only buttons.
+func question(children ...fluidui.Element) fluidui.Element {
+	return fluidui.NewDialog(fluidui.DialogProps{Options: fluidui.DialogOptions{StayOpen: true}}, children...)
+}
+
 // scrollingText is a text of any length in a dialog, so low that the buttons below it fit into
 // the smallest window. A text has no size directly in a scroll area.
 func scrollingText(id string, text fluidui.Ref[string]) fluidui.Element {
