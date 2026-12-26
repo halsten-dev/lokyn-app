@@ -227,7 +227,6 @@ func (a *App) enterExpressions(s *session) {
 
 // editLinks goes from the list to the field that adds keys.
 func (a *App) editLinks() {
-	a.held(fluidui.KeyEnter) // Mostly it was that, which must not go on in the field.
 	a.post(func(ui *fluidui.UI) {
 		a.showExpression(ui)
 		a.post(func(ui *fluidui.UI) { ui.FocusWidget(addKeyInput) }) // Once it is on the page.

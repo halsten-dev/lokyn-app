@@ -35,17 +35,53 @@ const (
 	codeChanged
 )
 
-// drawnList is what the last frame showed. The rest of linkEditor can be ahead of it: a
-// decision that was refused has loaded the new code, which nobody has seen yet.
-type drawnList struct {
-	v     engine.Var
-	token string
-	keys  engine.Keys
+// decisionBase is everything that a decision is based on, and whether it is possible.
+type decisionBase struct {
+	session  *session
+	v        engine.Var
+	token    string
+	mode     expressionMode
+	typed    string
+	choosing bool // The choices cover a part of it.
+	can      [4]bool
+	keys     engine.Keys
+	rows     []linkRow
 }
 
-func (d *linkEditor) isDrawn() bool {
-	return d.drawn.v == d.shown && d.drawn.token == d.detail.Token && slices.Equal(d.drawn.keys, d.keys())
+func (d *linkEditor) base() decisionBase {
+	return decisionBase{d.session, d.shown, d.detail.Token, d.mode, d.typedText(), d.choosing,
+		[4]bool{d.canConfirm.Get(), d.edited.Get(), d.canIgnore.Get(), d.canReset.Get()}, d.keys(), d.rows.Get()}
 }
+
+func (b decisionBase) equal(c decisionBase) bool {
+	return b.session == c.session && b.v == c.v && b.token == c.token && b.mode == c.mode && b.typed == c.typed &&
+		b.choosing == c.choosing && b.can == c.can && slices.Equal(b.keys, c.keys) && slices.Equal(b.rows, c.rows)
+}
+
+// drawnBase is what the last frame showed. The rest of linkEditor can be ahead of it: a
+// decision that was refused has loaded the new code, which nobody has seen yet.
+type drawnBase struct {
+	onScreen
+	base decisionBase
+}
+
+func (d *linkEditor) isDrawn() bool { return d.drawn.base.equal(d.base()) }
+
+func (a *App) noteDrawn(ui *fluidui.UI, w *fluidui.Widget) {
+	d := &a.links
+	base := d.base()
+	d.drawn.drawn(a, ui, w, d.drawn.base.equal(base))
+	d.drawn.base = base
+}
+
+// The two places for the buttons.
+const (
+	decideInside = "decide-inside"
+	decideBelow  = "decide-below"
+)
+
+// isLow tells whether the window has no room for buttons that do not scroll.
+func isLow(ui *fluidui.UI) bool { return ui.Viewport.H < 560 }
 
 // linkEditor is the selected expression with its list of keys. It belongs to the UI
 // thread, except its properties.
@@ -62,7 +98,10 @@ type linkEditor struct {
 	code    *fluidui.TextView
 
 	suggestions []workspace.LinkSuggestion // As they are on screen.
-	drawn       drawnList
+	drawn       drawnBase
+	choosing    bool // The choices of the field are open.
+	field       fieldText
+	isInside    bool // The buttons scroll with the rest.
 
 	is                     *fluidui.Property[expressionMode]
 	title, state, places   *fluidui.Property[string]
@@ -281,14 +320,18 @@ func (d *linkEditor) showCode() {
 	}
 }
 
+// expressionIs tells whether the page is in one of these modes.
+func (a *App) expressionIs(modes ...expressionMode) fluidui.Ref[bool] {
+	return fluidui.Computed(a.links.is, func(is expressionMode) bool { return slices.Contains(modes, is) })
+}
+
+func smallText(id string, text fluidui.Ref[string]) fluidui.Element {
+	return fluidui.Text("").ID(id).BindText(text).Muted().FontSize(13).Fluid().BindVisible(filled(text))
+}
+
 func (a *App) expressionPanel() fluidui.Element {
 	d := &a.links
-	mode := func(modes ...expressionMode) fluidui.Ref[bool] {
-		return fluidui.Computed(d.is, func(is expressionMode) bool { return slices.Contains(modes, is) })
-	}
-	small := func(id string, text fluidui.Ref[string]) fluidui.Element {
-		return fluidui.Text("").ID(id).BindText(text).Muted().FontSize(13).Fluid().BindVisible(filled(text))
-	}
+	mode, small := a.expressionIs, smallText
 	code := fluidui.NewTextView(fluidui.TextViewOptions{}).ID(codeView).Into(&d.code).
 		AccessibleName(lokyn.L("The code around the expression")).Fluid().NoShrink().Height(fluidui.Px(120)).
 		Background(fluidui.Solid(fluidui.ColorMuted)).Radius(8).
@@ -297,7 +340,6 @@ func (a *App) expressionPanel() fluidui.Element {
 			w.Flex.Height = fluidui.Px(min(w.ContentHeight+scrollbar, max(140, ui.Viewport.H*0.29)))
 		}).BindVisible(mode(inCode, goneExpression))
 
-	inUse := mode(inCode, goneExpression)
 	left := fluidui.FlexColumn(code).Grow(1).Basis(fluidui.Px(380)).MinWidth(fluidui.Px(0))
 	right := fluidui.FlexColumn(
 		fluidui.Text("").ID("links-title").BindText(d.listTitle).Weight(600),
@@ -309,29 +351,6 @@ func (a *App) expressionPanel() fluidui.Element {
 		fluidui.Text(lokyn.L("Ignore an expression if its texts need no translation. The program may then show texts that the app does not know about, and keys used only here count as unused. You can undo this.")).
 			ID("ignore-help").Muted().FontSize(13).Fluid().BindVisible(mode(inCode)),
 	).Gap(8).Grow(1).Basis(fluidui.Px(340)).MinWidth(fluidui.Px(0))
-
-	// The buttons are at the bottom of the page and none of them is ever hidden while the
-	// others can be used. So none can take the place of another one that was just clicked.
-	button := func(id, label string, variant fluidui.Variant, do func()) fluidui.Element {
-		return a.once(fluidui.Button(label).ID(id).Variant(variant).Small().OnClick(do))
-	}
-	decide := fluidui.FlexColumn(
-		small("links-hint", d.hint),
-		small("links-why", d.why),
-		fluidui.FlexRow(
-			button(confirmButton, lokyn.L("Confirm list"), fluidui.Default, a.confirmLinks).BindEnabled(d.canConfirm).BindVisible(inUse),
-			button("links-cancel", lokyn.L("Discard changes"), fluidui.Outline, a.discardLinks).BindEnabled(d.edited).BindVisible(inUse),
-			button("links-ignore", lokyn.L("Ignore"), fluidui.Outline, a.ignoreExpression).BindEnabled(d.canIgnore).BindVisible(inUse),
-			button("links-reset", lokyn.L("Reset"), fluidui.Outline, a.resetExpression).BindEnabled(d.canReset).BindVisible(inUse),
-			button("links-delete", lokyn.L("Delete this list"), fluidui.Outline, a.deleteStoredList).BindVisible(mode(storedList)).
-				WithTooltip(lokyn.L("You can undo this.")),
-			button(nextExpressionButton, lokyn.L("Next undecided expression"), fluidui.Ghost, a.nextExpression).
-				WithTooltip(withShortcut(lokyn.L("Go to the next undecided expression"), shortcut("Enter"))),
-		).Gap(6).Wrap(),
-		fluidui.Text(lokyn.L("Reset drops the confirmed list and the decision. You can undo this.")).ID("reset-help").
-			Muted().FontSize(12).Fluid().BindVisible(inUse),
-	).ID("links-decide").Gap(6).Fluid().NoShrink().Padding(8, 12, 0, 4).
-		WithBeforeLayout(func(*fluidui.UI, *fluidui.Widget) { d.drawn = drawnList{d.shown, d.detail.Token, d.keys()} })
 
 	return fluidui.FlexColumn(
 		fluidui.FlexColumn(
@@ -346,8 +365,71 @@ func (a *App) expressionPanel() fluidui.Element {
 			fluidui.Text("").ID("expression-state").BindText(d.state).Fluid().BindVisible(filled(d.state)),
 			notice("expression-notice", fluidui.ToneWarning, d.notice).Fluid(),
 			fluidui.FlexRow(left, right).GapXY(12, 20).Wrap().Align(fluidui.AlignStart).Fluid(),
+			fluidui.FlexColumn().ID(decideInside).Fluid(),
 		).Gap(10).Fluid().Padding(0, 12, 8, 4)).ID("expression-scroll").Fluid().
 			Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(0)).BindVisible(mode(inCode, goneExpression, storedList)),
-		decide.BindVisible(mode(inCode, goneExpression, storedList)),
-	).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100))
+		fluidui.FlexColumn(a.decideBar(false)).ID(decideBelow).Fluid().NoShrink().BindVisible(mode(inCode, goneExpression, storedList)),
+	).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)).
+		WithBeforeLayout(func(ui *fluidui.UI, _ *fluidui.Widget) {
+			if isLow(ui) != d.isInside {
+				a.post(a.placeDecideBar)
+			}
+		})
+}
+
+// decideBar has the buttons for the decision. None of them is ever hidden while the others
+// can be used. So none can take the place of another one that was just clicked. The texts
+// that come and go are on the side where they move no button: above them at the bottom of
+// the page, and below them inside the part that scrolls.
+func (a *App) decideBar(inside bool) fluidui.Element {
+	d := &a.links
+	inUse := a.expressionIs(inCode, goneExpression)
+	button := func(id, label string, variant fluidui.Variant, do func()) fluidui.Element {
+		return fluidui.Button(label).ID(id).Variant(variant).Small().OnClick(do)
+	}
+	texts := fluidui.FlexColumn(
+		smallText("links-hint", d.hint),
+		smallText("links-why", d.why),
+	).Gap(6).Fluid()
+	buttons := fluidui.FlexColumn(
+		fluidui.FlexRow(
+			button(confirmButton, lokyn.L("Confirm list"), fluidui.Default, a.decision(a.confirmLinks)).BindEnabled(d.canConfirm).BindVisible(inUse),
+			button("links-cancel", lokyn.L("Discard changes"), fluidui.Outline, a.decision(a.discardLinks)).BindEnabled(d.edited).BindVisible(inUse),
+			button("links-ignore", lokyn.L("Ignore"), fluidui.Outline, a.decision(a.ignoreExpression)).BindEnabled(d.canIgnore).BindVisible(inUse),
+			button("links-reset", lokyn.L("Reset"), fluidui.Outline, a.decision(a.resetExpression)).BindEnabled(d.canReset).BindVisible(inUse),
+			button("links-delete", lokyn.L("Delete this list"), fluidui.Outline, a.decision(a.deleteStoredList)).BindVisible(a.expressionIs(storedList)).
+				WithTooltip(lokyn.L("You can undo this.")),
+			button(nextExpressionButton, lokyn.L("Next undecided expression"), fluidui.Ghost, a.nextExpression).
+				WithTooltip(withShortcut(lokyn.L("Go to the next undecided expression"), shortcut("Enter"))),
+		).Gap(6).Wrap(),
+		fluidui.Text(lokyn.L("Reset drops the confirmed list and the decision. You can undo this.")).ID("reset-help").
+			Muted().FontSize(12).Fluid().BindVisible(inUse),
+	).Gap(6).Fluid()
+	parts, side := []fluidui.Element{texts, buttons}, 12.
+	if inside {
+		parts, side = []fluidui.Element{buttons, texts}, 0
+	}
+	return fluidui.FlexColumn(parts...).ID("links-decide").Gap(6).Fluid().NoShrink().Padding(8, side, 0, side/3).
+		WithBeforeLayout(a.noteDrawn)
+}
+
+// placeDecideBar puts the buttons where the height of the window wants them.
+func (a *App) placeDecideBar(ui *fluidui.UI) {
+	d, low := &a.links, isLow(ui)
+	if low == d.isInside {
+		return
+	}
+	place, focused := decideBelow, ui.Focused()
+	if low {
+		place = decideInside
+	}
+	ui.Remove("links-decide")
+	if err := ui.AddChildTree(place, a.decideBar(low)); err != nil {
+		a.fail(err)
+		return
+	}
+	d.isInside = low
+	if focused != ui.Focused() {
+		a.post(func(ui *fluidui.UI) { ui.RestoreFocus(focused) })
+	}
 }

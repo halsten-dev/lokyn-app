@@ -98,7 +98,11 @@ func (a *App) filterPanel() fluidui.Element {
 }
 
 func (a *App) filterChoice() fluidui.Element {
-	return fluidui.Select().ID(filterSelect).AccessibleName(lokyn.L("Filters")).
+	return fluidui.Select().ID(filterSelect).OnOpenChange(func(open bool) {
+		if !open {
+			a.popupClosed()
+		}
+	}).AccessibleName(lokyn.L("Filters")).
 		BindOptions(fluidui.Computed(a.filters, filterOptions)).BindValue(a.filter).Fluid()
 }
 

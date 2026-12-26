@@ -437,12 +437,23 @@ frames, so what a short goroutine sets is in it.
 - Scrolling by key is animated. A test without a window has to call `StepScroll`.
 - `Draw` does not paint the background: `Renderer.Fill` it first for a picture in a test.
 - A widget with `OnPointer` or `OnKey` becomes a stop for the Tab key and takes the focus on
-  a click, also a plain `FlexColumn`. Put them on controls that take the focus anyway.
+  a click, also a plain `FlexColumn`. `WithTabStop` takes the stop away. A press goes up
+  from the control to the root, so `OnPointer` there sees all of them, except in an open
+  popup and in an open dialog.
 - `OnPointer` returning true for a press and its release drops the click. There is no click
   count: a double click is two clicks, and the second one goes to whatever is there by then.
 - A held key is not marked as such. The window drops repetitions of Enter and Space, but not
   those of Delete: the first after 400 ms, then 30 per second.
 - "Paste" in a native menu arrives in `UI.OnKey` as V with Meta, on Linux too. The paste of
   an assistive tool does not arrive there, only as a changed text (`OnQueryChange`).
+- `WithBeforeLayout` also runs for what is inside a hidden element, and a closed dialog is
+  not `Hidden`.
+- A `ScrollArea` never takes the height of its content. Without a height it is 200 high.
+- An `AlertDialog` takes only buttons. A text that changes belongs in `BindDescription`.
+- There is no event for a paste. `UI.Selection` of the frame before tells what it replaced.
+- A list and a bound text can show a change one frame after `WithBeforeLayout` sees it in the
+  app's data. So "it is on screen" is true only from the next frame on.
+- A key that closes the choices of a combobox does not arrive in `UI.OnKey`, so the app
+  cannot tell whether a click or a key closed them.
 - A handler that calls `Post` runs later than the click, and a selected `Property` changes at
   once. So note in the handler what is on screen, and compare before acting on it.

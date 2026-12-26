@@ -32,6 +32,10 @@ func (a *App) addKeyRow() fluidui.Element {
 			},
 			OnQueryChange: a.typeKey,
 			OnOpenChange: func(open bool) {
+				d.choosing = open
+				if !open {
+					a.popupClosed()
+				}
 				if ui := a.ui.Load(); !open && ui != nil {
 					// The field drops its text when its choices close.
 					_ = ui.SetComboboxQuery(addKey, d.typedText())
@@ -44,14 +48,31 @@ func (a *App) addKeyRow() fluidui.Element {
 			},
 		}).ID(addKey).AccessibleName(lokyn.L("Add a key")).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)).
 			WithBeforeLayout(a.followField),
-		a.once(fluidui.Button(lokyn.L("Add")).ID("add-key-typed").Variant(fluidui.Outline).
+		fluidui.Button(lokyn.L("Add")).ID("add-key-typed").Variant(fluidui.Outline).
 			BindEnabled(fluidui.Computed(d.typed, func(text string) bool { return strings.TrimSpace(text) != "" })).
-			OnClick(a.addTyped)),
+			OnClick(a.addTyped),
 	).Gap(6).Align(fluidui.AlignCenter).Fluid().NoShrink()
 }
 
-// followField notices that Escape has emptied the field, which it does not tell.
+// fieldText is what the field showed in the last frame, with what was selected in it.
+type fieldText struct {
+	text     string
+	from, to int // In characters.
+}
+
+// with returns the text after something was pasted.
+func (f fieldText) with(pasted string) string {
+	text := []rune(f.text)
+	return string(text[:min(f.from, len(text))]) + pasted + string(text[min(f.to, len(text)):])
+}
+
+// followField notices that Escape has emptied the field, which it does not tell. It also
+// notes what is in the field, for splitPaste.
 func (a *App) followField(ui *fluidui.UI, _ *fluidui.Widget) {
+	if w, ok := ui.Lookup(addKeyInput); ok {
+		from, to, _ := ui.Selection(addKeyInput)
+		a.links.field = fieldText{w.Text, min(from, to), max(from, to)}
+	}
 	if w, ok := ui.Lookup(addKeyInput); ok && w.Text == "" && a.links.typedText() != "" {
 		a.aboutShown(func(*fluidui.UI) {
 			if w.Text == "" {
@@ -67,11 +88,11 @@ func (a *App) typeKey(text string) {
 	if ui == nil || d.mode != inCode {
 		return
 	}
+	a.splitPaste(ui, text)
 	if strings.TrimSpace(text) == "" {
 		text = "" // It is no key.
 	}
-	if before := d.typedText(); text != before {
-		a.splitPaste(ui, before, text)
+	if text != d.typedText() {
 		a.change(d.keys(), text)
 		d.hint.Set("")
 		d.notice.Set(d.noticeText())
@@ -202,24 +223,27 @@ func (a *App) pasteKeys(ui *fluidui.UI) {
 // splitPaste looks whether several lines were pasted into the field in another way than by
 // the shortcut, as an assistive tool does. The field makes one text of them. It gets back
 // what it had, and each line becomes a key.
-func (a *App) splitPaste(ui *fluidui.UI, before, text string) {
-	if ui.Clipboard == nil || len([]rune(text)) < len([]rune(before))+2 {
+func (a *App) splitPaste(ui *fluidui.UI, text string) {
+	before := a.links.field
+	added := len([]rune(text)) - len([]rune(before.with("")))
+	if ui.Clipboard == nil || added < 2 {
 		return // It was typed.
 	}
 	same := a.shownStays()
 	ui.ReadClipboardText(func(pasted string, err error) {
 		joined := strings.NewReplacer("\r", "", "\n", "").Replace(pasted)
 		keys := keysFromLines(pasted)
-		if err != nil || len(keys) < 2 || !strings.Contains(text, joined) || strings.Contains(before, joined) {
+		if err != nil || len(keys) < 2 || text != before.with(joined) {
 			return
 		}
 		a.post(func(ui *fluidui.UI) { // After the field has told its new text.
-			if same() && a.links.typedText() == text {
-				_ = ui.CloseCombobox(addKey)
-				_ = ui.SetComboboxQuery(addKey, before)
-				a.typeKey(before)
-				a.addKeys(ui, keys, before)
+			if w, ok := ui.Lookup(addKeyInput); !ok || !same() || w.Text != text {
+				return
 			}
+			_ = ui.CloseCombobox(addKey)
+			_ = ui.SetComboboxQuery(addKey, before.text)
+			a.typeKey(before.text)
+			a.addKeys(ui, keys, before.text)
 		})
 	})
 }

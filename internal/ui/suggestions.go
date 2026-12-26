@@ -67,13 +67,13 @@ func (a *App) suggestionElement(id string, s workspace.LinkSuggestion) fluidui.E
 	}
 	var buttons []fluidui.Element
 	if len(keys) > 0 {
-		buttons = append(buttons, a.once(fluidui.Button(lokyn.L("Put these keys in the list")).ID(id+"-use").Variant(fluidui.Outline).Small().
+		buttons = append(buttons, fluidui.Button(lokyn.L("Put these keys in the list")).ID(id+"-use").Variant(fluidui.Outline).Small().
 			BindEnabled(fluidui.Computed(d.rows, func(rows []linkRow) bool { return !hasAll(rows, s.Keys) })).
-			OnClick(a.aboutShown(func(ui *fluidui.UI) { a.useSuggestion(ui, s) }))))
+			OnClick(a.aboutShown(func(ui *fluidui.UI) { a.useSuggestion(ui, s) })))
 	}
 	if s.Ignored {
-		buttons = append(buttons, a.once(fluidui.Button(lokyn.L("Ignore this one too")).ID(id+"-ignore").Variant(fluidui.Outline).Small().
-			BindEnabled(d.canIgnore).OnClick(a.ignoreExpression)))
+		buttons = append(buttons, fluidui.Button(lokyn.L("Ignore this one too")).ID(id+"-ignore").Variant(fluidui.Outline).Small().
+			BindEnabled(d.canIgnore).OnClick(a.decision(a.ignoreExpression)))
 	}
 	parts = append(parts, fluidui.FlexRow(buttons...).Gap(8).Wrap())
 	return fluidui.FlexColumn(parts...).ID(id).Gap(8).Padding(10, 12, 10, 12).Fluid().NoShrink().

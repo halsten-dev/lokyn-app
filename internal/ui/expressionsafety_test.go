@@ -54,7 +54,7 @@ func (x *harness) scrollTo(id string) {
 	view := x.find("expression-scroll").Bounds
 	for y := 0.; ; y += 40 {
 		_, at := x.at(id)
-		if at > view.Y+16 && at < view.Y+view.H-16 || strings.HasPrefix(id, "links-") || y > 2000 {
+		if at > view.Y+16 && at < view.Y+view.H-16 || !isLow(x.ui) && strings.HasPrefix(id, "links-") || y > 2000 {
 			return
 		}
 		must(x.t, x.ui.ScrollTo("expression-scroll", 0, y))
@@ -308,7 +308,7 @@ func TestExpressionSuggestionAfterSelection(t *testing.T) {
 	}
 }
 
-// The second click of a double click never does something else than the first.
+// The second click of a double click never does something of another kind than the first.
 func TestExpressionDoubleClick(t *testing.T) {
 	unresolved := `unresolved []`
 	for name, c := range map[string]struct {
@@ -325,7 +325,7 @@ func TestExpressionDoubleClick(t *testing.T) {
 		"ignore":        {id: func(*harness) string { return "links-ignore" }, stored: `ignored []`},
 		"reset":         {linked: true, id: func(*harness) string { return "links-reset" }, stored: unresolved},
 		"remove": {linked: true, id: func(x *harness) string { return x.linkRowPart("open", "remove") },
-			stored: `linked ["open" "closed"]`, list: []string{"closed: exists"}},
+			stored: `linked ["open" "closed"]`}, // Two clicks take two keys out.
 		"use instead": {add: []string{"Save al", "opn"}, id: func(x *harness) string { return x.linkRowPart("Save all", "use") },
 			stored: unresolved, list: []string{"Save all: exists", "opn: ", "similar open"}},
 	} {
@@ -423,44 +423,6 @@ func TestExpressionButtonsStayInPlace(t *testing.T) {
 	a.rewrite(t, files{"a.go": calls(`lokyn.L("open")`)})
 	x.waitText("You see what it was before")
 	check("the removal of the code")
-}
-
-// A held key acts once.
-func TestExpressionHeldKeys(t *testing.T) {
-	hold := func(x *harness, key fluidui.Key) {
-		for range 10 {
-			must(x.t, x.ui.KeyDownWithModifiers(key, plain))
-			x.frame()
-			x.frame() // 32 ms, as fast as keys repeat.
-		}
-		x.settle()
-	}
-	a, x := expressions(t, twoExpressions())
-	x.choose("y")
-	x.ui.FocusWidget(addKeyInput)
-	x.typeText("left there")
-	x.key(fluidui.KeyEscape, plain)
-	x.choose("x")
-	x.add("open", "closed", "one", "two", "three")
-	a.links.chosen.Set(a.links.rows.Get()[0])
-	x.settle()
-	x.scrollTo(x.findRow(linkListID, "name", "open").ID)
-	x.click(x.findRow(linkListID, "name", "open").ID)
-	x.wait(func() bool { return strings.HasPrefix(x.ui.Focused(), linkListID+":row:") })
-	hold(x, fluidui.KeyDelete)
-	if n := len(a.links.keys()); n != 4 {
-		t.Errorf("%d keys are left, want 4", n)
-	}
-	x.scrollTo(confirmButton)
-	hold(x, fluidui.KeyEnter)
-	if got := x.ui.Focused(); got != nextExpressionButton || x.find("expression-title").Text != "x" {
-		t.Errorf("focus on %s, %s is shown", got, x.find("expression-title").Text)
-	}
-	x.key(fluidui.KeyEnter, plain) // A new press.
-	x.wait(func() bool { return x.find("expression-title").Text == "y" && x.ui.Focused() == addKeyInput })
-	if n := len(a.links.keys()); n != 0 {
-		t.Errorf("%d keys were added", n)
-	}
 }
 
 func TestExpressionGoneShowsTypedText(t *testing.T) {

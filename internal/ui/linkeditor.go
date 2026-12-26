@@ -324,6 +324,33 @@ func (a *App) enableConfirm(ui *fluidui.UI, can bool) {
 	}
 }
 
+// decisionButtons are those that need a.decision, besides the ones of suggestions.
+var decisionButtons = []string{confirmButton, "links-cancel", "links-ignore", "links-reset", "links-delete"}
+
+func isDecision(id string) bool {
+	return slices.Contains(decisionButtons, id) || strings.HasPrefix(id, "suggestion-") && strings.HasSuffix(id, "-ignore")
+}
+
+// decision makes the handler of a button that decides something. It counts only if
+// everything that it is based on was on screen for a while before the press began.
+func (a *App) decision(do func()) func() {
+	d := &a.links
+	return func() {
+		if d.drawn.wasSeen(a) && d.isDrawn() {
+			do()
+			return
+		}
+		d.tellTooEarly(a)
+	}
+}
+
+func (d *linkEditor) tellTooEarly(a *App) {
+	d.hint.Set(tooEarly())
+	if ui := a.ui.Load(); ui != nil {
+		ui.Announce(tooEarly())
+	}
+}
+
 // confirmLinks links the expression to the list on screen. Only the button calls it.
 func (a *App) confirmLinks() {
 	a.decideShown(func(ui *fluidui.UI, d *linkEditor) (bool, error) {
@@ -400,9 +427,10 @@ func (a *App) decideShown(decide func(*fluidui.UI, *linkEditor) (bool, error), d
 
 // discardLinks gives up what the user has not confirmed.
 func (a *App) discardLinks() {
+	d := &a.links
+	seen := d.edit()
 	a.aboutShown(func(ui *fluidui.UI) {
-		d := &a.links
-		if d.edit() == nil {
+		if seen == nil || d.edit() != seen {
 			return
 		}
 		delete(d.edits, d.shown)
@@ -438,7 +466,7 @@ func (a *App) linkList() fluidui.Element {
 	list := fluidui.List(d.rows, a.linkRowElement).ID(linkListID).Key(linkRow.ID).Select(d.chosen).
 		AccessibleName(lokyn.L("Keys it can stand for"))
 	list = onRowKey(list, fluidui.KeyDelete, func(_ *fluidui.UI, row int) {
-		if rows := d.rows.Get(); !a.held(fluidui.KeyDelete) && row < len(rows) && !rows[row].IsSimilar && !rows[row].Fixed {
+		if rows := d.rows.Get(); row < len(rows) && !rows[row].IsSimilar && !rows[row].Fixed {
 			a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, rows[row].Key) })()
 		}
 	})
@@ -473,8 +501,8 @@ func (a *App) linkRowElement(r linkRow) fluidui.Element {
 				name,
 				fluidui.Text(lokyn.L("similar, exists already")).Muted().FontSize(12).Truncate(),
 			).Gap(1).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)),
-			a.once(fluidui.Button(lokyn.L("Use instead")).ID("use").Variant(fluidui.Outline).Small().NoShrink().
-				OnClick(a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, r.Key, r.Similar) }))),
+			fluidui.Button(lokyn.L("Use instead")).ID("use").Variant(fluidui.Outline).Small().NoShrink().
+				OnClick(a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, r.Key, r.Similar) })),
 		).Gap(8).Align(fluidui.AlignCenter).Padding(2, 0, 2, 16)
 	}
 	icon, ink, tone := lucide.Check, fluidui.ColorMutedForeground, fluidui.ToneMuted
@@ -495,11 +523,11 @@ func (a *App) linkRowElement(r linkRow) fluidui.Element {
 		fluidui.FlexColumn(words...).Gap(1).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)),
 	}
 	if r.Exists {
-		parts = append(parts, a.once(iconButton("open", lucide.ArrowUpRight, lokyn.L("Show its texts"), "", func() { a.reveal(r.Key) })))
+		parts = append(parts, iconButton("open", lucide.ArrowUpRight, lokyn.L("Show its texts"), "", func() { a.reveal(r.Key) }))
 	}
 	if !r.Fixed {
-		parts = append(parts, a.once(iconButton("remove", lucide.X, lokyn.L("Take out of the list"), "",
-			a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, r.Key) }))))
+		parts = append(parts, iconButton("remove", lucide.X, lokyn.L("Take out of the list"), "",
+			a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, r.Key) })))
 	}
 	return fluidui.FlexRow(parts...).Gap(8).Align(fluidui.AlignCenter).Padding(2, 0, 2, 0)
 }

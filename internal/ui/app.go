@@ -90,7 +90,10 @@ type App struct {
 	links               linkEditor                // Belongs to the UI thread, except its properties.
 	unconfirmed         *fluidui.Property[unconfirmedLists]
 	version             atomic.Int64 // Counts the changes of the open project.
-	lastInput           lastInput
+	clicks              clicks
+	frame               int64 // Counts the frames. Belongs to the UI thread.
+	leaveDrawn          leaveDrawn
+	leaveNote           *fluidui.Property[string]
 
 	picking atomic.Bool
 	saving  sync.Mutex // Held while the settings are written. Taken before mu.
@@ -147,6 +150,7 @@ func New(c Config) *App {
 		info:         fluidui.NewProperty(""),
 		detail:       newKeyDetail(),
 		askSingular:  fluidui.NewProperty(false),
+		leaveNote:    fluidui.NewProperty(""),
 		newKey:       newNewKeyForm(),
 		translation:  newTranslation(),
 
@@ -217,7 +221,7 @@ func (a *App) Content() fluidui.Element {
 		Page(pageCreate, a.createPage()).
 		Page(pageWorkspace, a.workspacePage()).
 		Page(pageSettings, a.settingsPage())
-	return fluidui.FlexColumn(
+	return a.guardClicks(fluidui.FlexColumn(
 		fluidui.ScrollArea(fluidui.FlexColumn(
 			notice("problem", fluidui.ToneDestructive, a.problem,
 				fluidui.Button(lokyn.L("Close")).ID("problem-dismiss").Variant(fluidui.Ghost).Small().
@@ -232,7 +236,7 @@ func (a *App) Content() fluidui.Element {
 		a.newKeyDialog(),
 		a.translationDialog(),
 		a.noDeepLDialog(),
-	).Fill()
+	).Fill())
 }
 
 // loadingPanel takes the place of the pages, so that nothing below can be used.

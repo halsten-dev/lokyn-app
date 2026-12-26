@@ -178,7 +178,9 @@ func (a *App) fitPanels(ui *fluidui.UI, _ *fluidui.Widget) {
 	height := float64(minPageHeight)
 	if a.filter.Get() == filterExpressions { // The code needs the room more.
 		part -= 0.05
-		height = 420 // For the buttons, which do not scroll with the rest.
+		if !isLow(ui) {
+			height = 420 // For the buttons, which do not scroll with the rest.
+		}
 	}
 	set(panels, func(w *fluidui.Widget) { w.Flex.MinHeight = fluidui.Px(height) })
 	set(listPanel, func(w *fluidui.Widget) { w.Flex.Width = fluidui.Px(min(width*part, 380)) })
@@ -250,9 +252,7 @@ func (a *App) onKey(ui *fluidui.UI, key fluidui.Key, mods fluidui.Modifiers) boo
 			return true
 		}
 		if ui.Focused() == addKeyInput && key == fluidui.KeyEnter { // Its choices are closed.
-			if !a.held(key) {
-				a.addTyped()
-			}
+			a.addTyped()
 			return true
 		}
 		return false

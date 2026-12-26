@@ -114,6 +114,29 @@ func (a *App) leaveAnyway() {
 	go func() { _ = a.leaveNow(n, agreed, q.purpose) }()
 }
 
+// leaveDrawn is the question on screen.
+type leaveDrawn struct {
+	onScreen
+	question *leaveQuestion
+}
+
+// answerLeave leaves if the user could read the question. The answer to one question can
+// bring up the next one in the same place.
+func (a *App) answerLeave() {
+	seen := a.leaveDrawn.wasSeen(a)
+	a.mu.Lock()
+	seen = seen && a.leaveDrawn.question == a.question
+	a.mu.Unlock()
+	if seen {
+		a.leaveAnyway()
+		return
+	}
+	a.leaveNote.Set(tooEarly())
+	if ui := a.ui.Load(); ui != nil {
+		ui.Announce(tooEarly())
+	}
+}
+
 // beginLeave drops a project that is just being opened, and shows that the open one is
 // being closed. Called with mu. leaveNow has to follow, with the result.
 func (a *App) beginLeave() int {
@@ -200,6 +223,7 @@ func (a *App) leave(agreed consent) error {
 // mu.
 func (a *App) askLeave(q *leaveQuestion) {
 	a.question = q
+	a.leaveNote.Set("")
 	if q == nil {
 		a.leaveProblem.Set("")
 	} else {
@@ -227,11 +251,18 @@ func (a *App) leaveNotice() fluidui.Element {
 	return fluidui.FlexColumn(
 		fluidui.Text("").ID("leave-text").BindText(a.leaveProblem).Tone(fluidui.ToneDestructive).FontSize(14),
 		fluidui.FlexRow(
-			// The answer to one question can bring up the next one in the same place.
-			a.once(fluidui.Button(lokyn.L("Stay")).ID("leave-stay").Variant(fluidui.Outline).Small().OnClick(a.stay)),
-			a.once(fluidui.Button(lokyn.L("Leave anyway")).ID("leave-anyway").Variant(fluidui.Destructive).Small().OnClick(a.leaveAnyway)),
+			fluidui.Button(lokyn.L("Stay")).ID("leave-stay").Variant(fluidui.Outline).Small().OnClick(a.stay),
+			fluidui.Button(lokyn.L("Leave anyway")).ID("leave-anyway").Variant(fluidui.Destructive).Small().OnClick(a.answerLeave),
 		).Gap(8),
+		fluidui.Text("").ID("leave-note").BindText(a.leaveNote).FontSize(13).Fluid().BindVisible(filled(a.leaveNote)),
 	).ID("leave").Gap(10).Padding(10, 12, 10, 12).NoShrink().
 		Background(fluidui.Solid(fluidui.ColorMuted)).Radius(8).Margin(16, 24, 0, 24).
-		BindVisible(filled(a.leaveProblem))
+		BindVisible(filled(a.leaveProblem)).
+		WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
+			a.mu.Lock()
+			q := a.question
+			a.mu.Unlock()
+			a.leaveDrawn.drawn(a, ui, w, a.leaveDrawn.question == q)
+			a.leaveDrawn.question = q
+		})
 }
