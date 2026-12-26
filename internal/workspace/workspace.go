@@ -47,7 +47,7 @@ type Workspace struct {
 	// seen holds every expression of the scans so far, as it was last found. For one
 	// that is gone, the project file tells neither its type nor its blocks.
 	seen   map[engine.Var]engine.DiscoveredVar
-	places placeChanges
+	places keyPlaces
 	// dismissed holds the renames that the user does not want.
 	dismissed map[renamePair]bool
 	history
@@ -221,7 +221,7 @@ func (w *Workspace) rescan() error {
 		}
 		return fmt.Errorf("scanning %s: %w; check the folder and scan again", w.project.LocationPath, err)
 	}
-	if w.places.add(w.found, &result) {
+	if w.places.add(&result) {
 		w.renames = nil
 	}
 	w.found, w.sources = &result, sources

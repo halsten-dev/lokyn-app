@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -116,6 +118,35 @@ func TestRenameAtTheSamePlace(t *testing.T) {
 			requireRenames(t, w, tc.want...)
 		})
 	}
+
+	// What was beside the old key does not replace it, even if both were away.
+	both, one := inBlock("Save the file", "Save all files"), inBlock("Save all files")
+	for name, away := range map[string]func(root string){
+		"file missing":  func(root string) { must(t, os.Remove(filepath.Join(root, "a.go"))) },
+		"code disabled": func(root string) { write(t, root, files{"a.go": inBlock("Another key")}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newProject(t, files{"a.go": both, "tr/en.json": stored})
+			w := open(t, root)
+			away(root)
+			rescan(t, w)
+			write(t, root, files{"a.go": one})
+			rescan(t, w)
+			requireRenames(t, w)
+		})
+	}
+	t.Run("file unreadable without a good version", func(t *testing.T) {
+		w := openFiles(t, files{"a.go": both, "tr/en.json": stored})
+		good := w.scan
+		w.scan = func() (engine.ScanResult, error) {
+			return engine.ScanResult{Broken: []engine.BrokenFile{{File: "a.go", Err: os.ErrPermission}}}, nil
+		}
+		rescan(t, w)
+		w.scan = good
+		write(t, w.project.LocationPath, files{"a.go": one})
+		rescan(t, w)
+		requireRenames(t, w)
+	})
 
 	t.Run("one place after the other", func(t *testing.T) {
 		root := newProject(t, files{"a.go": inBlock("Save the file"), "b.ts": `t("Save the file")`, "tr/en.json": stored})
@@ -361,47 +392,182 @@ func TestRenamesAreNotComputedAgain(t *testing.T) {
 }
 
 func TestRenameSpeed(t *testing.T) {
-	const count = 300
 	random := rand.New(rand.NewPCG(1, 2))
 	words := strings.Fields("the file document could not be saved again check folder export because it was moved from with any key")
-	sentence := func() []byte {
+	sentence := func(int) []byte {
 		text := ""
 		for len(text) < 80 {
 			text += words[random.IntN(len(words))] + " "
 		}
 		return []byte(text[:80])
 	}
-	for name, key := range map[string]func(i int) []byte{
-		"sentences": func(int) []byte { return sentence() },
-		"alike": func(i int) []byte {
-			return fmt.Appendf(nil, "%03d documents could not be saved, so check the folder and try it again, code %03d", i, i)[:80]
-		},
+	alike := func(i int) []byte {
+		return fmt.Appendf(nil, "%04d documents could not be saved, so check the folder and try it again, code %04d", i, i)[:80]
+	}
+	changed := func(old []byte) []byte {
+		renamed := slices.Clone(old)
+		renamed[40] = '_'
+		return renamed
+	}
+	unrelated := func([]byte) []byte { return sentence(0) }
+	for _, tc := range []struct {
+		name      string
+		count     int
+		samePlace bool
+		old       func(i int) []byte
+		renamed   func(old []byte) []byte
+	}{
+		{"sentences", 300, false, sentence, changed},
+		{"alike", 300, false, alike, changed},
+		{"sentences at the same place", 300, true, sentence, changed},
+		{"unrelated at the same place", 300, true, sentence, unrelated},
+		{"many sentences at the same place", 1000, true, sentence, changed},
+		{"many alike at the same place", 1000, true, alike, changed},
+		{"many unrelated at the same place", 1000, true, sentence, unrelated},
 	} {
-		t.Run(name, func(t *testing.T) {
-			var used, stored, want []string
-			for i := range count {
-				old := key(i)
-				renamed := slices.Clone(old)
-				renamed[40] = '_'
-				used = append(used, string(renamed))
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.count > 300 && raceEnabled {
+				t.Skip("too slow to tell with the race detector")
+			}
+			var before, after, stored, want []string
+			for i := range tc.count {
+				old := tc.old(i)
+				renamed := tc.renamed(old)
+				before, after = append(before, string(old)), append(after, string(renamed))
 				stored = append(stored, fmt.Sprintf(`%q: "x"`, old))
 				want = append(want, string(old)+" > "+string(renamed))
 			}
-			w := openFiles(t, files{"a.go": source(calls(used...)), "tr/en.json": "{" + strings.Join(stored, ",") + "}"})
-			slices.Sort(want)
-			start := time.Now()
-			w.Renames()
-			took := time.Since(start)
-			requireRenames(t, w, want...)
-			t.Logf("took %v", took)
-			if took > 2*time.Second {
-				t.Errorf("took %v, want under 2 s", took)
+			root := newProject(t, files{"a.go": source(calls(after...)), "tr/en.json": "{" + strings.Join(stored, ",") + "}"})
+			if tc.samePlace {
+				write(t, root, files{"a.go": source(calls(before...))})
 			}
+			w := open(t, root)
+			if tc.samePlace {
+				write(t, root, files{"a.go": source(calls(after...))})
+				rescan(t, w)
+			}
+			// Far more than it takes here, for slow machines.
+			timed := func(call string, f func()) {
+				start := time.Now()
+				f()
+				took := time.Since(start)
+				t.Logf("%s took %v", call, took)
+				if took > 2*time.Second {
+					t.Errorf("%s took %v, want under 2 s", call, took)
+				}
+			}
+			timed("Renames", func() { w.Renames() })
+			if strings.Contains(tc.name, "unrelated") {
+				return
+			}
+			slices.Sort(want)
+			requireRenames(t, w, want...)
+			first := w.Renames()[0]
+			timed("ConfirmRename", func() { must(t, w.ConfirmRename(first.Old, first.New)) })
+			timed("Renames after it", func() { requireRenames(t, w, want[1:]...) })
 		})
 	}
 }
 
-// With thousands of keys on both sides, only what took the place of another counts.
+// The suggestions are those that comparing every pair in full gives.
+func TestRenameMatches(t *testing.T) {
+	random := rand.New(rand.NewPCG(3, 4))
+	keys := func(known map[engine.Key]bool) (keys []renameKey) {
+		for range random.IntN(12) {
+			text := []rune([]string{"abcdefghij", "abcdefghijklmnopqrst", "éa日bcdéa日bcd", "short"}[random.IntN(4)])
+			for range random.IntN(6) {
+				text[random.IntN(len(text))] = []rune("abxé")[random.IntN(4)]
+			}
+			if key := engine.Key(text); !known[key] {
+				known[key] = true
+				keys = append(keys, renameKey{key, random.IntN(4) == 0})
+			}
+		}
+		return keys
+	}
+	type partner struct {
+		index int
+		rank  float64
+	}
+	// only returns the index of the best partner, or -1 if there is none or several.
+	only := func(partners []partner) int {
+		best, index := 0.0, -1
+		for _, p := range partners {
+			switch {
+			case p.rank > best:
+				best, index = p.rank, p.index
+			case p.rank == best:
+				index = -1
+			}
+		}
+		return index
+	}
+	total := 0
+	for range 3000 {
+		known := make(map[engine.Key]bool)
+		old, new := keys(known), keys(known)
+		w := &Workspace{dismissed: make(map[renamePair]bool)}
+		w.places.now, w.places.left = make(map[place]*placeKeys), make(map[engine.Key]map[place]*placeKeys)
+		replaced := make(map[renamePair]bool)
+		for _, at := range []place{"a", "b"} {
+			before, now := &placeKeys{make(map[engine.Key]bool)}, &placeKeys{make(map[engine.Key]bool)}
+			w.places.now[at] = now
+			for _, to := range new {
+				now.keys[to.key], before.keys[to.key] = random.IntN(2) == 0, random.IntN(4) == 0
+				if !now.keys[to.key] {
+					delete(now.keys, to.key)
+				}
+			}
+			for _, from := range old {
+				if random.IntN(3) > 0 {
+					continue
+				}
+				if w.places.left[from.key] == nil {
+					w.places.left[from.key] = make(map[place]*placeKeys)
+				}
+				w.places.left[from.key][at] = before
+				for key := range now.keys {
+					if !before.keys[key] {
+						replaced[renamePair{from.key, key}] = true
+					}
+				}
+			}
+		}
+		ofOld, ofNew := make([][]partner, len(old)), make([][]partner, len(new))
+		for i, from := range old {
+			for j, to := range new {
+				pair := renamePair{from.key, to.key}
+				if w.dismissed[pair] = random.IntN(10) == 0; w.dismissed[pair] || from.plural != to.plural {
+					continue
+				}
+				a, b := []rune(string(from.key)), []rune(string(to.key))
+				score := 1 - float64(plainDistance(a, b))/float64(max(len(a), len(b)))
+				if replaced[pair] && score >= 0.5 || score >= 0.85 && min(len(a), len(b)) >= 8 {
+					if replaced[pair] {
+						score += 1e-6 // Decides only between equal ones.
+					}
+					ofOld[i], ofNew[j] = append(ofOld[i], partner{j, score}), append(ofNew[j], partner{i, score})
+				}
+			}
+		}
+		var want []renamePair
+		for i := range old {
+			if j := only(ofOld[i]); j >= 0 && only(ofNew[j]) == i {
+				want = append(want, renamePair{old[i].key, new[j].key})
+			}
+		}
+		if got := w.matchRenames(old, new); !slices.Equal(got, want) {
+			t.Fatalf("matches = %q, want %q, for %v and %v", got, want, old, new)
+		}
+		total += len(want)
+	}
+	if total < 1000 {
+		t.Errorf("only %d matches in all", total)
+	}
+}
+
+// With thousands of keys on both sides, only what took the place of another counts,
+// and nothing if that is as many.
 func TestRenameOfTooMany(t *testing.T) {
 	var used, stored []string
 	for i := range 3000 {
@@ -417,7 +583,14 @@ func TestRenameOfTooMany(t *testing.T) {
 	rescan(t, w)
 	start := time.Now()
 	requireRenames(t, w, typo+" > "+corrected)
-	if took := time.Since(start); took > 2*time.Second {
+
+	old := strings.ReplaceAll(source(calls(used...)), "The new", "The old")
+	write(t, root, files{"a.go": old})
+	rescan(t, w)
+	write(t, root, files{"a.go": source(calls(used...))})
+	rescan(t, w)
+	requireRenames(t, w)
+	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %v", took)
 	}
 }

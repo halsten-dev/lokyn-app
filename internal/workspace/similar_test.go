@@ -31,24 +31,59 @@ func TestSimilarity(t *testing.T) {
 	}
 }
 
-// The distance with a limit is the same up to it, and above it otherwise.
-func TestEditDistanceLimit(t *testing.T) {
+// plainDistance fills the usual table.
+func plainDistance(a, b []rune) int {
+	table := make([][]int, len(a)+1)
+	for i := range table {
+		table[i] = make([]int, len(b)+1)
+		for j := range table[i] {
+			switch {
+			case i == 0 || j == 0:
+				table[i][j] = i + j
+			case a[i-1] == b[j-1]:
+				table[i][j] = table[i-1][j-1]
+			default:
+				table[i][j] = 1 + min(table[i-1][j-1], table[i-1][j], table[i][j-1])
+			}
+		}
+	}
+	return table[len(a)][len(b)]
+}
+
+// The distance is right up to its limit, and above the limit otherwise.
+func TestDistance(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
-	text := func() []rune {
-		runes := make([]rune, random.IntN(12))
+	text := func(length int) []rune {
+		runes := make([]rune, length)
 		for i := range runes {
-			runes[i] = 'a' + rune(random.IntN(3))
+			runes[i] = []rune("aéb日c")[random.IntN(5)]
 		}
 		return runes
 	}
-	for range 20_000 {
-		a, b := text(), text()
-		exact := editDistance(a, b, 12)
-		for limit := range 12 {
-			if got := editDistance(a, b, limit); got != exact && (exact <= limit || got <= limit) {
+	check := func(a, b []rune) {
+		t.Helper()
+		symbols := make(alphabet)
+		p := symbols.pattern(string(a))
+		symbols.pattern(string(b)) // Its symbols are newer than p.
+		exact := plainDistance(a, b)
+		for _, limit := range []int{0, exact - 1, exact, exact + 1, len(a) + len(b)} {
+			if got := p.distance(symbols.encode(string(b)), limit); got != exact && (exact <= limit || got <= limit) {
 				t.Fatalf("%q, %q: %d with limit %d, want %d", string(a), string(b), got, limit, exact)
 			}
 		}
+	}
+	for range 3000 {
+		check(text(random.IntN(12)), text(random.IntN(12)))
+	}
+	for range 1000 { // Around the size of a word, alike and not.
+		a := text(60 + random.IntN(80))
+		b := slices.Clone(a)
+		for range random.IntN(20) {
+			at := random.IntN(len(b))
+			b = slices.Replace(b, at, at+random.IntN(2), text(random.IntN(2))...)
+		}
+		check(a, b)
+		check(a, text(60+random.IntN(80)))
 	}
 }
 
