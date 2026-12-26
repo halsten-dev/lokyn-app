@@ -290,6 +290,10 @@ func TestTSXTypesAreNotElements(t *testing.T) {
 		`const a = of<Row[]>(b);`,
 		`const a = of<Row | null>(b);`,
 		`const a = get!<Row>(b);`,
+		`const a = get.of!<Row>(b);`,
+		`type A = { <T>(x: T) } | { b(): Promise<C>; <T>({ x }: T): T };`,
+		"interface A {\n  <T>(x: T)\n  <T>(...x: T[]): Promise<T>\n  <T>(x?: T): T\n}",
+		`type A = { hold: <R>(/* it's */ work: R) => R }; const b = <R c={i < n}>"</R>"</R>;`,
 		// The same name is an element elsewhere.
 		`type A = { hold: <R>(work: R) => R }; const b = <R>(c) <R /> <R d={() => 1}>e</R></R>;`,
 	} {
@@ -314,13 +318,31 @@ func TestTSXElementsAreNotTypes(t *testing.T) {
 		`const a = <B c={d} />, b = t("In");`,
 		`const a = <B />, b = t("In");`,
 		`const a = !<B>(it's) {t("In")}</B>;`,
+		// Text in parentheses, with comparisons, strings and comments in the code.
+		`const a = <p>({i < n ? 1 : 2}) it's {t("In")}</p>;`,
+		"const a = <p>\n(optional) {i < n && 'x'}\nit's {t(\"In\")}</p>;",
+		`const a = <p>(optional) it's {f("<p>")} {t("In")}</p>;`,
+		`const a = <p>(optional) it's {t("In")}{/* <p> */}</p>;`,
+		`const a = <p>(optional) => {i <n ? 1 : 2} it's {t("In")}</p>;`,
+		`const a = <p>(optional) => it's {f("<p>", '<p>', /<p>'/)} {t("In")}</p>;`,
+		"const a = <p>(optional) => it's {f(`<p>${i < n ? '}' : `<p>`}<p>`)} {t(\"In\")}</p>;",
+		`const a = <p>(optional) => it's {t("In")}{/* <p> it's */}</p>;`,
+		"const a = <p>(optional) => it's {t(\"In\") // <p> it's\n}</p>;",
+		`const a = {<p>(optional), it's {t("In")}</p>};`,
+		`const a = <p>(optional): it's {x as Row<p>} {t("In")}</p>;`,
+		`const a = <B<Row>>(optional) => it's {t("In")}</B>;`,
+		// Comments in a tag.
+		"const a = <B // it's\n c={d}>{t(\"In\")}</B>;",
+		`const a = <B /* it's > */ c={t("In")} />;`,
+		"const a = <B c={d} // <B> it's\n/>, b = t(\"In\");",
+		`const a = <p>(optional) => <B /* it's /> */ c="d">it's {t("In")}</B></p>;`,
 		// Type arguments of the element itself.
 		`const a = <B<Row> c={d}>it's {t("In")}</B>;`,
 		`const a = <B<Row> c={d} />, b = t("In");`,
 		`const a = <B<Map<string, () => { e: ">" }>>>(it's) {t("In")}</B>;`,
 	} {
 		t.Run(source, func(t *testing.T) {
-			requireOnlyKeys(t, map[string]string{"a.tsx": source + "\nconst z = t(\"After\");"}, "In", "After")
+			requireOnlyKeys(t, map[string]string{"a.tsx": source + "\nconst y = <i>it's</i>;\nconst z = t(\"After\");"}, "In", "After")
 		})
 	}
 }

@@ -56,7 +56,6 @@ type typeScriptFile struct {
 
 	headers headerTracker
 	read    int // Just past the first byte of the last token in the headers.
-	comment int // Where the last comment in a JSX tag ends; it stays out of the headers.
 
 	closed map[int]bool // The elements with a closing tag, once needed; see isClosed.
 
@@ -199,8 +198,8 @@ func (f *typeScriptFile) lineBreak(i int) {
 
 // tag reads inside a JSX tag, where attribute strings have no escapes.
 func (f *typeScriptFile) tag(i int) int {
-	if end, ok := commentEnd(f.src, i); ok && i >= f.comment {
-		f.comment = end
+	if end, ok := commentEnd(f.src, i); ok {
+		return end
 	}
 	switch c := f.src[i]; {
 	case isSpace(c):
@@ -212,9 +211,7 @@ func (f *typeScriptFile) tag(i int) int {
 		if end := bytes.IndexByte(f.src[i+1:], c); end >= 0 {
 			next = i + end + 2
 		}
-		if i >= f.comment {
-			f.headers.tagToken(f.src[i:next], false)
-		}
+		f.headers.tagToken(f.src[i:next], false)
 		return next
 	case c == '<' && i == f.frames[len(f.frames)-1].nameEnd:
 		// Type arguments, as in <List<Row> rows={…}>. Their '>' does not end the tag.
@@ -227,7 +224,7 @@ func (f *typeScriptFile) tag(i int) int {
 	case c == '>':
 		f.headers.tagToken(f.src[i:i+1], true)
 		f.frames[len(f.frames)-1].mode = jsxChildren
-	case i >= f.comment:
+	default:
 		f.headers.tagToken(f.src[i:i+1], f.read == i)
 		f.read = i + 1
 	}

@@ -278,7 +278,8 @@ func TestTSContextIsStable(t *testing.T) {
 		"function f() {\n  return (\n    a.find((v) => v.b) &&\n    c(() => {\n      t(x);\n    })\n  );\n}")
 	requireSameContext(t, "a.tsx",
 		"const v = <p id={i} b=\"c\">{t(x)}</p>;",
-		"const v = <p\n  // An id.\n  id={i}\n  /* Its class. */\n  b=\"c\"\n>{t(x)}</p>;")
+		"const v = <p\n  // An id.\n  id={i}\n  /* Its class. */\n  b=\"c\"\n>{t(x)}</p>;",
+		"const v = <p // it's\n  id={i} /* it's > */ b=\"c\">{t(x)}</p>;")
 	requireSameContext(t, "a.tsx",
 		"const v = <p class={[a, { b: c }]}>{t(x)}</p>;",
 		"const v = <p\n  class={[\n    a,\n    { b: c },\n  ]}\n>{t(x)}</p>;")
