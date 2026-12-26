@@ -213,11 +213,25 @@ func (a *App) enterList() {
 		row = 0
 		a.selected.Set(selection{rows[0].Key, true})
 	}
-	a.post(func(ui *fluidui.UI) { // Once the list has scrolled to it.
-		if slot, _ := slotOf(ui, keyList, row); slot != nil {
-			ui.FocusWidget(slot.ID)
+	a.focusRow(keyList, row)
+}
+
+// focusRow moves the focus to a row of a list, which first scrolls there if it has to.
+func (a *App) focusRow(list string, row int) {
+	const layouts = 5 // The row appears with the next one, or the one after.
+	var try func(left int) func(ui *fluidui.UI)
+	try = func(left int) func(ui *fluidui.UI) {
+		return func(ui *fluidui.UI) {
+			slot, height := slotOf(ui, list, row)
+			if slot != nil {
+				ui.FocusWidget(slot.ID)
+			} else if left > 0 {
+				_ = ui.ScrollTo(list, 0, max(0, float64(row)-2)*height)
+				a.post(try(left - 1))
+			}
 		}
-	})
+	}
+	a.post(try(layouts))
 }
 
 // find goes to the search field.

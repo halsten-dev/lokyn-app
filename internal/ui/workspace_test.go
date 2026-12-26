@@ -743,6 +743,29 @@ func TestListRightAfterSearch(t *testing.T) {
 	}
 }
 
+// Down goes to the selected key, also if the list was scrolled away from it.
+func TestEnterListOutOfView(t *testing.T) {
+	var statements []string
+	for i := range 200 {
+		statements = append(statements, fmt.Sprintf(`lokyn.L("key %03d")`, i))
+	}
+	for _, key := range []fluidui.Key{fluidui.KeyDown, fluidui.KeyEnter} {
+		a, x := project(t, files{"a.go": calls(statements...)})
+		x.pick("key 003")
+		x.click(searchField)
+		must(t, x.ui.ScrollTo(keyList, 0, 4000))
+		x.settle()
+		if slices.Contains(x.names(), "key 003") {
+			t.Fatal("the selected key is still in view")
+		}
+		x.key(key, plain)
+		x.wait(func() bool { return strings.HasPrefix(x.ui.Focused(), "keys:row:") })
+		if name := x.find(x.ui.Focused() + ":name").Text; name != "key 003" || a.selected.Get().Key != "key 003" {
+			t.Errorf("focus on %q, selected %q", name, a.selected.Get().Key)
+		}
+	}
+}
+
 // The list only scrolls to a key when it is asked to.
 func TestRevealOnce(t *testing.T) {
 	var statements []string
