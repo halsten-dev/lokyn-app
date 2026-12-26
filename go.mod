@@ -3,7 +3,9 @@ module github.com/halsten-dev/lokyn-app
 go 1.26.0
 
 require (
+	github.com/fsnotify/fsnotify v1.9.0
 	github.com/halsten-dev/lokyn v1.2.1
+	github.com/pelletier/go-toml/v2 v2.2.4
 	github.com/wailsapp/wails/v3 v3.2.0
 )
 
