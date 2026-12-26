@@ -465,6 +465,9 @@ func TestDoubleClickClosesOnlyTheDialog(t *testing.T) {
 			if x.on("new-key-cancel") || len(a.links.keys()) != 0 {
 				t.Errorf("the list has %q", a.links.keys())
 			}
+			if !x.sees(didNotCount) {
+				t.Error("nothing tells why")
+			}
 			x.tap(px, py) // A click of its own.
 			x.settle()
 			if len(a.links.keys()) != 1 {
@@ -474,5 +477,108 @@ func TestDoubleClickClosesOnlyTheDialog(t *testing.T) {
 		}
 		a.newKey.open.Set(false)
 		x.settle()
+	}
+}
+
+// clickTwice clicks twice at one point.
+func (x *harness) clickTwice(id string, gap time.Duration) {
+	x.t.Helper()
+	px, py := x.at(id)
+	x.tap(px, py)
+	x.pass(gap)
+	x.tap(px, py)
+	x.settle()
+}
+
+const didNotCount = "This click did not count"
+
+// The row below comes up by one, so the button of another key is under the pointer.
+func TestExpressionDoubleClickOnUseInstead(t *testing.T) {
+	a, x := expressions(t, files{"a.go": calls(`lokyn.L(status)`),
+		"tr/en.json": `{"Save all files": "a", "Save all filed": "b", "Open the door now": "c"}`})
+	x.ui.Viewport.H = 900
+	x.choose("status")
+	x.add("Save all file", "Open the door no")
+	rows := a.links.rows
+	x.wait(func() bool { return len(rows.Get()) == 5 })
+	last := string(rows.Get()[2].Similar)
+	x.clickTwice(x.linkRowPart(last, "use"), 100*ms)
+	if got := a.links.keys(); !slices.Equal(got, engine.Keys{engine.Key(last), "Open the door no"}) {
+		t.Errorf("the list has %q", got)
+	}
+	if !x.sees(didNotCount) {
+		t.Error("nothing tells why")
+	}
+	x.press(x.linkRowPart("Open the door now", "use"))
+	if got := a.links.keys(); !slices.Equal(got, engine.Keys{engine.Key(last), "Open the door now"}) {
+		t.Errorf("a click of its own: %q", got)
+	}
+}
+
+func TestExpressionDoubleClickOnNext(t *testing.T) {
+	_, x := expressions(t, files{"a.go": calls(`b, c := x, x`, `lokyn.L(x)`, `lokyn.L(b)`, `lokyn.L(c)`)})
+	x.choose("x")
+	x.clickTwice(nextExpressionButton, 200*ms)
+	if got := x.find("expression-title").Text; got != "b" {
+		t.Errorf("%s is shown", got)
+	}
+	if !x.sees(didNotCount) {
+		t.Error("nothing tells why")
+	}
+	x.press(nextExpressionButton)
+	if got := x.find("expression-title").Text; got != "c" {
+		t.Errorf("a click of its own shows %s", got)
+	}
+}
+
+// A click right after Escape is no double click, wherever the pointer rested.
+func TestExpressionClickAfterEscape(t *testing.T) {
+	a, x := expressions(t, many())
+	x.ui.Viewport.H = 900
+	a.link(t, "status", sixKeys...)
+	x.choose("status")
+	for _, id := range []string{x.linkRowPart("a6", "remove"), nextExpressionButton} {
+		px, py := x.at(id)
+		x.ui.FocusWidget(addKeyInput)
+		x.typeText("o")
+		if popup := x.find(addKey + "::popover"); popup.Hidden || popup.Bounds.Contains(px, py) {
+			t.Fatalf("the choices are %+v", popup)
+		}
+		x.ui.PointerMove(px, py)
+		must(t, x.ui.KeyDownWithModifiers(fluidui.KeyEscape, plain))
+		x.pass(100 * ms)
+		before := a.clicks.at
+		x.tap(px, py)
+		if a.clicks.dropped || a.clicks.at.Equal(before) {
+			t.Errorf("the click on %s does not count", id)
+		}
+		x.settle()
+		x.key(fluidui.KeyEscape, plain)
+	}
+	if got := a.links.keys(); len(got) != 5 {
+		t.Errorf("the list has %q", got)
+	}
+}
+
+// Only the first repetition of a held key looks like a press.
+func TestExpressionHeldDelete(t *testing.T) {
+	a, x := expressions(t, many())
+	a.link(t, "status", append(slices.Clone(sixKeys), "o1", "o2")...)
+	x.choose("status")
+	x.click(x.findRow(linkListID, "name", "a1").ID)
+	must(t, x.ui.KeyDownWithModifiers(fluidui.KeyDelete, plain))
+	x.pass(400 * ms)
+	for range 40 {
+		must(t, x.ui.KeyDownWithModifiers(fluidui.KeyDelete, plain))
+		x.pass(32 * ms)
+	}
+	if got := a.links.keys(); len(got) != 6 {
+		t.Errorf("a held key left %q", got)
+	}
+	x.pass(100 * ms)
+	must(t, x.ui.KeyDownWithModifiers(fluidui.KeyDelete, plain))
+	x.settle()
+	if got := a.links.keys(); len(got) != 5 {
+		t.Errorf("a press of its own left %q", got)
 	}
 }

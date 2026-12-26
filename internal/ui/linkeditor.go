@@ -466,6 +466,9 @@ func (a *App) linkList() fluidui.Element {
 	list := fluidui.List(d.rows, a.linkRowElement).ID(linkListID).Key(linkRow.ID).Select(d.chosen).
 		AccessibleName(lokyn.L("Keys it can stand for"))
 	list = onRowKey(list, fluidui.KeyDelete, func(_ *fluidui.UI, row int) {
+		if a.isHeld() {
+			return
+		}
 		if rows := d.rows.Get(); row < len(rows) && !rows[row].IsSimilar && !rows[row].Fixed {
 			a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, rows[row].Key) })()
 		}

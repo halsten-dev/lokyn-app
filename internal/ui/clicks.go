@@ -4,6 +4,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/halsten-dev/lokyn"
@@ -15,6 +16,9 @@ const (
 	doubleClick = 500 * time.Millisecond
 	// timeToSee is how long the user must have had something on screen to decide on it.
 	timeToSee = 500 * time.Millisecond
+	// fastestPress is less than the time between two presses of a key by hand, and more than
+	// that between the repetitions of a held key.
+	fastestPress = 55 * time.Millisecond
 )
 
 // clicks is what the window knows about the pointer. It belongs to the UI thread.
@@ -27,12 +31,18 @@ type clicks struct {
 	pressed time.Time
 	isClick bool // A release is just being handled.
 	dialog  bool // One was open in the last frame.
+
+	deleted time.Time // When the last Delete arrived.
 }
+
+// onceButtons are the kinds of buttons that take the user to something new in the same
+// place. The second click of a double click is not for that.
+var onceButtons = []string{linkListID + ":row:use", nextExpressionButton}
 
 // guardClicks is for the root of the window. If a click closes a popup or a dialog, or
 // brings something else under the pointer, the second click of a double click is not for
 // what is there now. Clicks on the same kind of button all count, such as those that take
-// one key after another out of a list.
+// one key after another out of a list, except for onceButtons.
 func (a *App) guardClicks(root fluidui.Element) fluidui.Element {
 	c := &a.clicks
 	root.Widget.OnPointer = func(event fluidui.PointerEvent) bool {
@@ -42,13 +52,11 @@ func (a *App) guardClicks(root fluidui.Element) fluidui.Element {
 			if ui := a.ui.Load(); ui != nil {
 				x, y = ui.PointerPosition()
 			}
-			c.dropped = on != c.on && now.Sub(c.at) < doubleClick && math.Hypot(x-c.x, y-c.y) < 8
+			c.dropped = (on != c.on || slices.Contains(onceButtons, on)) && now.Sub(c.at) < doubleClick && math.Hypot(x-c.x, y-c.y) < 8
 			if !c.dropped {
 				c.at, c.x, c.y, c.on = now, x, y, on
-			} else if isDecision(on) {
-				a.links.tellTooEarly(a)
-			}
-			if c.dropped {
+			} else {
+				a.tellDropped(event.Target)
 				return true
 			}
 		case fluidui.PointerRelease:
@@ -71,6 +79,48 @@ func (a *App) guardClicks(root fluidui.Element) fluidui.Element {
 			}
 			c.dialog = open
 		})
+}
+
+// tellDropped says that a click on a control did not count.
+func (a *App) tellDropped(target string) {
+	ui := a.ui.Load()
+	if ui == nil {
+		return
+	}
+	w, ok := ui.Lookup(target)
+	if !ok || !strings.Contains(target, ":row:") && !slices.Contains(clickable, w.Kind) {
+		return // There was nothing to click.
+	}
+	if isDecision(target) {
+		a.links.tellTooEarly(a)
+		return
+	}
+	note, text := a.info, lokyn.L("This click did not count, because it came right after another one. Click again.")
+	if a.filter.Get() == filterExpressions && isWithin(ui, w, expressionPart) {
+		note = a.links.hint
+	}
+	note.Set(text)
+	ui.Announce(text)
+}
+
+var clickable = []fluidui.Kind{fluidui.ButtonKind, fluidui.CheckboxKind, fluidui.InputKind, fluidui.TextareaKind, fluidui.SelectKind}
+
+func isWithin(ui *fluidui.UI, w *fluidui.Widget, id string) bool {
+	for ok := true; ok; w, ok = ui.Lookup(w.Parent) {
+		if w.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// isHeld reports whether a Delete that just arrived is most likely the repetition of a held
+// key, which the toolkit does not tell. The first repetition, after 400 ms, looks like a
+// press of its own.
+func (a *App) isHeld() bool {
+	now, before := a.now(), a.clicks.deleted
+	a.clicks.deleted = now
+	return now.Sub(before) < fastestPress
 }
 
 // notePress notes when a press began. The root does that for everything but the buttons of

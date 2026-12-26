@@ -14,7 +14,10 @@ import (
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
-const codeView = "expression-code"
+const (
+	codeView       = "expression-code"
+	expressionPart = "expression-panel"
+)
 
 // expressionMode tells what the detail is about.
 type expressionMode int
@@ -99,7 +102,8 @@ type linkEditor struct {
 
 	suggestions []workspace.LinkSuggestion // As they are on screen.
 	drawn       drawnBase
-	choosing    bool // The choices of the field are open.
+	choosing    bool         // The choices of the field are open.
+	choices     fluidui.Rect // Where they are, or were last.
 	field       fieldText
 	isInside    bool // The buttons scroll with the rest.
 
@@ -369,7 +373,7 @@ func (a *App) expressionPanel() fluidui.Element {
 		).Gap(10).Fluid().Padding(0, 12, 8, 4)).ID("expression-scroll").Fluid().
 			Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(0)).BindVisible(mode(inCode, goneExpression, storedList)),
 		fluidui.FlexColumn(a.decideBar(false)).ID(decideBelow).Fluid().NoShrink().BindVisible(mode(inCode, goneExpression, storedList)),
-	).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)).
+	).ID(expressionPart).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)).
 		WithBeforeLayout(func(ui *fluidui.UI, _ *fluidui.Widget) {
 			if isLow(ui) != d.isInside {
 				a.post(a.placeDecideBar)

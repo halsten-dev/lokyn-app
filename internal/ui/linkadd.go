@@ -33,15 +33,13 @@ func (a *App) addKeyRow() fluidui.Element {
 			OnQueryChange: a.typeKey,
 			OnOpenChange: func(open bool) {
 				d.choosing = open
-				if !open {
-					a.popupClosed()
-				}
 				if ui := a.ui.Load(); !open && ui != nil {
 					// The field drops its text when its choices close.
 					_ = ui.SetComboboxQuery(addKey, d.typedText())
 				}
 			},
 			OnCommit: func(chosen fluidui.ComboboxSelection) {
+				a.choiceClicked()
 				if len(chosen.Value) > 1 {
 					a.aboutShown(func(ui *fluidui.UI) { a.addFromField(ui, engine.Key(chosen.Value[1:])) })()
 				}
@@ -52,6 +50,17 @@ func (a *App) addKeyRow() fluidui.Element {
 			BindEnabled(fluidui.Computed(d.typed, func(text string) bool { return strings.TrimSpace(text) != "" })).
 			OnClick(a.addTyped),
 	).Gap(6).Align(fluidui.AlignCenter).Fluid().NoShrink()
+}
+
+// choiceClicked is called for a chosen key. If the pointer is on the choices, it was most
+// likely a click, and a second one would hit what they covered. If they close without a
+// choice, nothing that was covered can be under the pointer of someone who clicks on.
+func (a *App) choiceClicked() {
+	if ui := a.ui.Load(); ui != nil {
+		if x, y := ui.PointerPosition(); a.links.choices.Contains(x, y) {
+			a.popupClosed()
+		}
+	}
 }
 
 // fieldText is what the field showed in the last frame, with what was selected in it.
@@ -67,8 +76,12 @@ func (f fieldText) with(pasted string) string {
 }
 
 // followField notices that Escape has emptied the field, which it does not tell. It also
-// notes what is in the field, for splitPaste.
+// notes what is in the field, for splitPaste, and where the choices are: by the time that one
+// is taken, there are fewer.
 func (a *App) followField(ui *fluidui.UI, _ *fluidui.Widget) {
+	if place, ok := ui.Bounds(addKey + "::popover"); ok && a.links.choosing {
+		a.links.choices = place
+	}
 	if w, ok := ui.Lookup(addKeyInput); ok {
 		from, to, _ := ui.Selection(addKeyInput)
 		a.links.field = fieldText{w.Text, min(from, to), max(from, to)}
