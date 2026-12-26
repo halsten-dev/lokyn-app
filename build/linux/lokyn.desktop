@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Lokyn
+Comment=Manage Lokyn translation files
+Comment[de]=Übersetzungsdateien von Lokyn verwalten
+Comment[fr]=Gérer les fichiers de traduction de Lokyn
+Exec=lokyn %f
+Icon=lokyn
+Terminal=false
+Categories=Development;Translation;
+StartupWMClass=dev.halsten.lokyn

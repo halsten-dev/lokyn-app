@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"image/png"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +81,24 @@ func TestQuitSavesFirst(t *testing.T) {
 	e = ending{leave: func(func()) {}} // The other systems wait.
 	if e.quit(func() {}) {
 		t.Error("quits before the project is left")
+	}
+}
+
+// If the names differ, the window has a generic icon in the task bar.
+func TestAppIDIsTheSameEverywhere(t *testing.T) {
+	for file, line := range map[string]string{
+		"wails.yaml":                "  identifier: " + appID,
+		"build/linux/lokyn.desktop": "StartupWMClass=" + appID,
+	} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), line) {
+			t.Errorf("%s has no line %q", file, line)
+		}
+	}
+	if img, err := png.DecodeConfig(bytes.NewReader(icon)); err != nil || img.Width != img.Height {
+		t.Errorf("the icon is %+v, %v", img, err)
 	}
 }

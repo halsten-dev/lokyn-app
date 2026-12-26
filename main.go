@@ -19,7 +19,15 @@ import (
 	"github.com/halsten-dev/lokyn-app/internal/ui"
 )
 
-const appFolder = "lokyn-app"
+const (
+	appFolder = "lokyn-app"
+	// appID is also in wails.yaml, and in the desktop entry, by which Linux knows what icon
+	// and name a window has.
+	appID = "dev.halsten.lokyn"
+)
+
+//go:embed build/appicon.png
+var icon []byte
 
 //go:embed translations
 var translations embed.FS
@@ -62,10 +70,12 @@ func main() {
 		end.save = content.SaveDraft
 	}
 	app = application.New(application.Options{
-		Name: "Lokyn",
-		Mac:  application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+		Name:  "Lokyn",
+		Icon:  icon,
+		Linux: application.LinuxOptions{ApplicationID: appID},
+		Mac:   application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: "dev.halsten.lokyn",
+			UniqueID: appID,
 			OnSecondInstanceLaunch: func(second application.SecondInstanceData) {
 				if dir := folderArg(second.Args, second.WorkingDir); dir != "" {
 					content.OpenProject(dir)
@@ -89,6 +99,7 @@ func main() {
 			e.Cancel()
 		}
 	})
+	setWindowIcon()
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}

@@ -9,6 +9,7 @@ project:
   company: Halsten
   description: Manage Lokyn translation files
   copyright: © 2026, Halsten
+  icon: build/appicon.png
   native: true
 frontend:
   disabled: true
@@ -22,6 +23,7 @@ darwin:
 windows:
   formats: [nsis]
 linux:
+  desktop_entry: build/linux/lokyn.desktop
   formats: [deb, rpm, archlinux, appimage]
 packages:
   deb:
@@ -30,3 +32,5 @@ packages:
     maintainer: Halsten <halsten-dev@users.noreply.github.com>
   archlinux:
     maintainer: Halsten <halsten-dev@users.noreply.github.com>
+  appimage:
+    desktop_entry: build/linux/lokyn.desktop
