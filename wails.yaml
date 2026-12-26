@@ -25,8 +25,8 @@ linux:
   formats: [deb, rpm, archlinux, appimage]
 packages:
   deb:
-    maintainer: Halsten <leeser.lionel@gmail.com>
+    maintainer: Halsten <halsten-dev@users.noreply.github.com>
   rpm:
-    maintainer: Halsten <leeser.lionel@gmail.com>
+    maintainer: Halsten <halsten-dev@users.noreply.github.com>
   archlinux:
-    maintainer: Halsten <leeser.lionel@gmail.com>
+    maintainer: Halsten <halsten-dev@users.noreply.github.com>

@@ -122,6 +122,37 @@ func TestOpenProjectDoesNotWrite(t *testing.T) {
 	}
 }
 
+// The CLI accepted values that ProjectNew refuses. Such a project must stay
+// usable, and saving it must not silently rewrite its settings.
+func TestOpenProjectKeepsValuesNewProjectsRefuse(t *testing.T) {
+	root := t.TempDir()
+	const exportDir = "../shared"
+	languages := []Lang{"EN", "english"}
+	if _, err := ProjectNew(root, exportDir, []string{"EN", "english"}); err == nil {
+		t.Fatal("ProjectNew accepts these values, so this test proves nothing")
+	}
+	writeProjectFile(t, root, []byte(`{"LocationPath":".","ExportDir":"../shared","ManagedLanguages":["EN","english"]}`))
+
+	project, err := OpenProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project.ExportDir != exportDir || !reflect.DeepEqual(project.ManagedLanguages, languages) {
+		t.Fatalf("loaded %q %q, want %q %q", project.ExportDir, project.ManagedLanguages, exportDir, languages)
+	}
+
+	if err := ProjectSave(&project); err != nil {
+		t.Fatal(err)
+	}
+	var saved Project
+	if err := json.Unmarshal(readProjectFile(t, root), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.ExportDir != exportDir || !reflect.DeepEqual(saved.ManagedLanguages, languages) {
+		t.Fatalf("saved %q %q, want %q %q", saved.ExportDir, saved.ManagedLanguages, exportDir, languages)
+	}
+}
+
 func TestOpenProjectWithoutProject(t *testing.T) {
 	empty := t.TempDir()
 	withoutFile := t.TempDir()
