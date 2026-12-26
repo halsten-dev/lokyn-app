@@ -94,7 +94,7 @@ func discoverTypeScript(keys *DiscoveredKeys, vars *DiscoveredVars, file string,
 	for _, use := range f.uses {
 		use.location.Origin = originsOf(slices.DeleteFunc(use.variables, isUnknown))
 		appendDiscoveredVar(vars, DiscoveredVar{
-			Var: Var(file + ":" + use.expression), Expression: use.expression,
+			Var: typeScriptVar(file, use.expression), Expression: use.expression,
 			File: file, Line: use.location.Line, IsPlural: use.plural, Uses: []Location{use.location},
 		})
 	}

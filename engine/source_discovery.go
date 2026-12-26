@@ -2,7 +2,6 @@ package engine
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -255,11 +254,10 @@ func (s *goSource) discover(keys *DiscoveredKeys, vars *DiscoveredVars) {
 		position := s.fset.Position(expr.Pos())
 		file := relativeSourcePath(s.root, position.Filename)
 		scope := expressionScope(expr, context)
-		id, _ := json.Marshal([]string{file, scope, text.String()})
 		use := s.location(expr, context)
 		use.Origin = origins.of(expr, context.info)
 		appendDiscoveredVar(vars, DiscoveredVar{
-			Var: Var(id), Expression: text.String(), File: file,
+			Var: goVar(file, scope, text.String()), Expression: text.String(), File: file,
 			Scope: scope, Line: position.Line, IsPlural: plural,
 			Uses: []Location{use},
 		})

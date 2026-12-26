@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -24,17 +23,21 @@ const (
 // LinkSuggestion is an earlier decision that the user can confirm for another
 // expression.
 type LinkSuggestion struct {
-	From    engine.Var
-	Reason  SuggestionReason
-	Keys    engine.Keys
-	Ignored bool // The expression was ignored. Any keys are from before that.
+	From   engine.Var
+	Reason SuggestionReason
+	// File, Scope and Expression describe From, as in an InactiveLink.
+	File, Scope, Expression string
+	Keys                    engine.Keys
+	Ignored                 bool // The expression was ignored. Any keys are from before that.
 }
 
 // InactiveLink is a stored decision about an expression that is not in the code.
 type InactiveLink struct {
-	Var     engine.Var
-	Keys    engine.Keys
-	Ignored bool
+	Var engine.Var
+	// Scope is empty for TypeScript, and File too for the CLI's older format.
+	File, Scope, Expression string
+	Keys                    engine.Keys
+	Ignored                 bool
 }
 
 // Link records that v stands for keys, in the code as it was last scanned. It
@@ -186,6 +189,10 @@ func (w *Workspace) storedLinks() map[engine.Var]InactiveLink {
 			stored[v] = InactiveLink{Var: v, Keys: stored[v].Keys, Ignored: true}
 		}
 	}
+	for v, link := range stored {
+		link.File, link.Scope, link.Expression = engine.ParseVar(v)
+		stored[v] = link
+	}
 	return stored
 }
 
@@ -204,6 +211,13 @@ func (w *Workspace) DeleteInactiveLink(v engine.Var) error {
 	})
 }
 
+func (l InactiveLink) suggestion(reason SuggestionReason) LinkSuggestion {
+	return LinkSuggestion{
+		From: l.Var, Reason: reason, File: l.File, Scope: l.Scope, Expression: l.Expression,
+		Keys: l.Keys, Ignored: l.Ignored,
+	}
+}
+
 // suggestions returns the decisions that may be for v, best first.
 func (w *Workspace) suggestions(v engine.DiscoveredVar) []LinkSuggestion {
 	if w.usages().statuses[v.Var] != engine.VariableUnresolved {
@@ -213,10 +227,14 @@ func (w *Workspace) suggestions(v engine.DiscoveredVar) []LinkSuggestion {
 		LinkSuggestion
 		score int
 	}
+	// An old-format entry has no file. It is not about an expression that is gone.
+	gone := slices.DeleteFunc(w.inactiveLinks(), func(l InactiveLink) bool {
+		return l.File == "" || l.Expression != v.Expression
+	})
 	var moved []scored
-	for _, link := range w.inactiveLinks() {
-		if score := w.movedScore(link, v); score > 0 {
-			moved = append(moved, scored{LinkSuggestion{link.Var, SuggestedMoved, link.Keys, link.Ignored}, score})
+	for _, link := range gone {
+		if score := w.movedScore(link, v, len(gone) == 1); score > 0 {
+			moved = append(moved, scored{link.suggestion(SuggestedMoved), score})
 		}
 	}
 	slices.SortStableFunc(moved, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
@@ -226,40 +244,37 @@ func (w *Workspace) suggestions(v engine.DiscoveredVar) []LinkSuggestion {
 	}
 	// Offered after an incomplete scan too: it does not depend on what is gone.
 	if link, ok := w.storedLinks()[engine.Var(v.Expression)]; ok {
-		all = append(all, LinkSuggestion{link.Var, SuggestedOldFormat, link.Keys, link.Ignored})
+		all = append(all, link.suggestion(SuggestedOldFormat))
 	}
 	return all
 }
 
-// movedScore tells how well v fits an inactive link as the place that its
-// expression moved to: 0 if it does not, and most for the same file and block.
-func (w *Workspace) movedScore(link InactiveLink, v engine.DiscoveredVar) int {
-	old, seen := w.seen[link.Var]
-	if !seen {
-		// Gone since before the project was opened. An ID of a Go expression still
-		// tells its file. One of TypeScript has no more than file and text, so with
-		// both the same it would not be gone.
-		var id []string
-		if json.Unmarshal([]byte(link.Var), &id) != nil || len(id) != 3 {
-			return 0
-		}
-		old = engine.DiscoveredVar{File: id[0], Expression: id[2]}
-		// Only the keys can tell that it had the other type.
-		if slices.ContainsFunc(link.Keys, func(key engine.Key) bool { return w.hasOtherType(v, key) }) {
-			return 0
-		}
-	} else if old.IsPlural != v.IsPlural && old.Err == nil && v.Err == nil {
-		return 0
-	}
-	if old.Expression != v.Expression {
-		return 0
-	}
+// movedScore tells how well v fits an inactive link with the same text as the place
+// that its expression moved to: 0 if it does not, and most for the same file and
+// block. only means that no other link with that text is inactive.
+func (w *Workspace) movedScore(link InactiveLink, v engine.DiscoveredVar, only bool) int {
+	const sameFile, sameBlock, onlyOne = 4, 2, 1
 	score := 0
-	if old.File == v.File {
-		score += 2
+	if link.File == v.File {
+		score += sameFile
 	}
-	if shareInnermostBlock(old.Uses, v.Uses) {
-		score++
+	old, seen := w.seen[link.Var]
+	if seen {
+		if old.IsPlural != v.IsPlural && old.Err == nil && v.Err == nil {
+			return 0
+		}
+		if shareInnermostBlock(old.Uses, v.Uses) {
+			score += sameBlock
+		}
+		return score
+	}
+	// Gone since before the project was opened, so its type and blocks are not known.
+	// If the type changed, Link refuses the keys.
+	if link.Scope != "" && link.Scope == v.Scope {
+		score += sameBlock
+	}
+	if only {
+		score += onlyOne
 	}
 	return score
 }

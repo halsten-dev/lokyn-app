@@ -221,20 +221,134 @@ func TestExpressionMovedRules(t *testing.T) {
 	}
 }
 
-// The project file tells neither the type nor the blocks of an expression that
-// was gone before the project was opened.
-func TestExpressionMovedBeforeOpening(t *testing.T) {
-	root := newProject(t, files{
-		"a.go":       source(`lokyn.L(x)`, `lokyn.P(y, 2)`),
-		"tr/en.json": `{"a": "A", "p": {"One": "1", "Other": "2"}}`,
-	})
+// The code changed while the project was closed. The project file tells neither the
+// type nor the blocks of an expression that is gone.
+func TestExpressionMovedWhileClosed(t *testing.T) {
+	script := "function f(x) { t(x) }"
+	for name, test := range map[string]struct {
+		before, after files
+		linked        map[string]engine.Key // By file.
+		want          []string
+	}{
+		"file renamed": {
+			files{"a.go": source(`lokyn.L(x)`)}, files{"b.go": source(`lokyn.L(x)`)},
+			map[string]engine.Key{"a.go": "a"}, []string{"moved a"},
+		},
+		"TypeScript file renamed": {
+			files{"a.ts": script}, files{"b.ts": script},
+			map[string]engine.Key{"a.ts": "a"}, []string{"moved a"},
+		},
+		"function renamed": {
+			files{"a.go": source(`lokyn.L(x)`)}, files{"a.go": inFunc("g", `lokyn.L(x)`)},
+			map[string]engine.Key{"a.go": "a"}, []string{"moved a"},
+		},
+		"file and function renamed": {
+			files{"a.go": source(`lokyn.L(x)`)}, files{"b.go": inFunc("g", `lokyn.L(x)`)},
+			map[string]engine.Key{"a.go": "a"}, []string{"moved a"},
+		},
+		"two candidates, one with the scope": {
+			files{"a.go": inFunc("one", `lokyn.L(x)`), "b.go": inFunc("two", `lokyn.L(x)`)},
+			files{"c.go": inFunc("two", `lokyn.L(x)`)},
+			map[string]engine.Key{"a.go": "a", "b.go": "b"}, []string{"moved b"},
+		},
+		"two candidates, none with the scope": {
+			files{"a.go": inFunc("one", `lokyn.L(x)`), "b.go": inFunc("two", `lokyn.L(x)`)},
+			files{"c.go": inFunc("three", `lokyn.L(x)`)},
+			map[string]engine.Key{"a.go": "a", "b.go": "b"}, nil,
+		},
+		"two candidates, the same file first": {
+			files{"a.go": inFunc("one", `lokyn.L(x)`), "b.go": inFunc("two", `lokyn.L(x)`)},
+			files{"b.go": inFunc("one", `lokyn.L(x)`)},
+			map[string]engine.Key{"a.go": "a", "b.go": "b"}, []string{"moved b", "moved a"},
+		},
+		"another text": {
+			files{"a.go": source(`lokyn.L(x)`)}, files{"b.go": source(`lokyn.L(y)`)},
+			map[string]engine.Key{"a.go": "a"}, nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newProject(t, test.before)
+			decide(t, root, func(p *engine.Project, _ map[string]engine.DiscoveredVar, all engine.DiscoveredVars) {
+				for _, v := range all {
+					must(t, p.LinkVariable(v, all, engine.Keys{test.linked[v.File]}))
+				}
+			})
+			for file := range test.before {
+				must(t, os.Remove(filepath.Join(root, file)))
+			}
+			write(t, root, test.after)
+			w := open(t, root)
+			rows := w.Expressions("")
+			if len(rows) != 1 || rows[0].Status != engine.VariableUnresolved {
+				t.Fatalf("rows = %+v", rows)
+			}
+			d, _ := w.Expression(rows[0].Var)
+			requireSuggestions(t, d, test.want...)
+			if len(test.want) == 0 || t.Failed() {
+				return
+			}
+			left := len(w.InactiveLinks())
+			must(t, w.Link(d.Var, d.Suggestions[0].Keys))
+			if got := len(w.InactiveLinks()); got != left-1 {
+				t.Errorf("%d inactive links after linking, want %d", got, left-1)
+			}
+		})
+	}
+}
+
+// An entry in the old format is not one of the expressions that moved.
+func TestExpressionMovedWhileClosedWithOldFormat(t *testing.T) {
+	root := newProject(t, files{"a.go": source(`lokyn.L(x)`)})
 	link(t, root, "x", "a")
-	link(t, root, "y", "p")
-	write(t, root, files{"a.go": inFunc("g", "lokyn.L(x)\n\tlokyn.L(y)")})
+	store(t, root, map[engine.Var]engine.Keys{"x": {"old"}})
+	must(t, os.Remove(filepath.Join(root, "a.go")))
+	write(t, root, files{"b.go": inFunc("g", `lokyn.L(x)`)})
+	requireSuggestions(t, expression(t, open(t, root), "x"), "moved a", "old format old")
+}
+
+// The type is not known, so only the keys tell that it changed.
+func TestExpressionTypeChangedWhileClosed(t *testing.T) {
+	root := newProject(t, files{"a.go": source(`lokyn.P(x, 2)`), "tr/en.json": `{"p": {"One": "1", "Other": "2"}}`})
+	link(t, root, "x", "p")
+	write(t, root, files{"a.go": inFunc("g", `lokyn.L(x)`)})
 	w := open(t, root)
-	requireSuggestions(t, expression(t, w, "x"), "moved a")
-	requireSuggestions(t, expression(t, w, "y")) // Its key is plural.
-	requireInactive(t, w, "[a]", "[p]")
+	d := expression(t, w, "x")
+	requireSuggestions(t, d, "moved p")
+	if checks := w.CheckLinks(d.Var, d.Suggestions[0].Keys); checks[0].Conflict == "" {
+		t.Errorf("checks = %+v, want a conflict", checks)
+	}
+	requireError(t, w.Link(d.Var, d.Suggestions[0].Keys), ErrKeyType)
+	requireInactive(t, w, "[p]")
+}
+
+func TestExpressionLinksAreReadable(t *testing.T) {
+	root := newProject(t, files{"a.go": source(`lokyn.L(x)`)})
+	store(t, root, map[engine.Var]engine.Keys{
+		`["b.go","f","x"]`: {"a"}, "c.ts:x ? y : z": {"b"}, "x": {"c"},
+	})
+	w := open(t, root)
+	type parts struct{ file, scope, expression string }
+	want := map[engine.Var]parts{
+		`["b.go","f","x"]`: {"b.go", "f", "x"}, "c.ts:x ? y : z": {"c.ts", "", "x ? y : z"}, "x": {"", "", "x"},
+	}
+	links := w.InactiveLinks()
+	if len(links) != 3 {
+		t.Errorf("inactive links = %+v", links)
+	}
+	for _, l := range links {
+		if got := (parts{l.File, l.Scope, l.Expression}); got != want[l.Var] {
+			t.Errorf("%s: %+v, want %+v", l.Var, got, want[l.Var])
+		}
+	}
+	suggestions := expression(t, w, "x").Suggestions
+	if len(suggestions) != 2 {
+		t.Errorf("suggestions = %+v", suggestions)
+	}
+	for _, s := range suggestions {
+		if got := (parts{s.File, s.Scope, s.Expression}); got != want[s.From] {
+			t.Errorf("%s: %+v, want %+v", s.From, got, want[s.From])
+		}
+	}
 }
 
 // Each of two equal lists is for one expression.
