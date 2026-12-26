@@ -48,6 +48,13 @@ func main() {
 		return app.Dialog.OpenFile().SetTitle(title).CanChooseDirectories(true).CanChooseFiles(false).
 			AttachToWindow(win.Load()).PromptForSingleSelection()
 	}
+	c.Raise = func() {
+		if w := win.Load(); w != nil {
+			w.UnMinimise() // Restore would also undo a maximised window.
+			w.Show()
+			w.Focus()
+		}
+	}
 	content := ui.New(c)
 	end := ending{leave: content.LeaveThen}
 	if runtime.GOOS == "windows" {
@@ -63,11 +70,7 @@ func main() {
 				if dir := folderArg(second.Args, second.WorkingDir); dir != "" {
 					content.OpenProject(dir)
 				}
-				if w := win.Load(); w != nil {
-					w.UnMinimise() // Restore would also undo a maximised window.
-					w.Show()
-					w.Focus()
-				}
+				c.Raise()
 			},
 		},
 		// For the ways to quit that do not close the window first.
