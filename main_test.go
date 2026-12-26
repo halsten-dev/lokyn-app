@@ -62,3 +62,20 @@ func TestEnding(t *testing.T) {
 		t.Errorf("%q, asked %d times", log, len(asked))
 	}
 }
+
+// Windows ends the process soon after the answer, so the draft is saved before it.
+func TestQuitSavesFirst(t *testing.T) {
+	var log []string
+	e := ending{leave: func(func()) { log = append(log, "leave") }, save: func() { log = append(log, "save") }}
+	if e.quit(func() {}) || !slices.Equal(log, []string{"save", "leave"}) {
+		t.Errorf("%q", log)
+	}
+	e.left.Store(true)
+	if !e.quit(func() {}) || len(log) != 2 {
+		t.Errorf("%q", log)
+	}
+	e = ending{leave: func(func()) {}} // The other systems wait.
+	if e.quit(func() {}) {
+		t.Error("quits before the project is left")
+	}
+}

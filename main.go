@@ -50,6 +50,10 @@ func main() {
 	}
 	content := ui.New(c)
 	end := ending{leave: content.LeaveThen}
+	if runtime.GOOS == "windows" {
+		// At the end of the session Windows does not wait for the project to be left.
+		end.save = content.SaveDraft
+	}
 	app = application.New(application.Options{
 		Name: "Lokyn",
 		Mac:  application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
@@ -67,7 +71,7 @@ func main() {
 			},
 		},
 		// For the ways to quit that do not close the window first.
-		ShouldQuit: func() bool { return end.may(func() { app.Quit() }) },
+		ShouldQuit: func() bool { return end.quit(func() { app.Quit() }) },
 		// If another project was opened in the last moment.
 		OnShutdown: func() { _ = content.Leave() },
 	})
@@ -91,6 +95,15 @@ func main() {
 type ending struct {
 	leave func(then func()) // Returns at once, and calls then unless the user stays.
 	left  atomic.Bool
+	save  func() // Saves the edits at once. Nil if the system waits until they are.
+}
+
+// quit is may for the end of the whole app.
+func (e *ending) quit(again func()) bool {
+	if e.save != nil && !e.left.Load() {
+		e.save()
+	}
+	return e.may(again)
 }
 
 // may reports whether the app may end now. If not, it leaves the project and then calls

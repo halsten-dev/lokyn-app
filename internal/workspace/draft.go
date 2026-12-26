@@ -432,6 +432,16 @@ func (w *Workspace) syncDraft(background bool) (changed bool, err error) {
 	return changed, err
 }
 
+// SaveDraft brings the recovery draft up to date now, not a moment after the last edit.
+// The error tells why edits are not protected, as Close does.
+func (w *Workspace) SaveDraft() error {
+	changed, err := w.syncDraft(false)
+	if changed {
+		w.notify()
+	}
+	return err
+}
+
 func (d *draftKeeper) write(draft draftFile) error {
 	content, err := json.Marshal(draft)
 	if err == nil {

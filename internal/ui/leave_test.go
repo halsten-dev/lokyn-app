@@ -131,6 +131,84 @@ func TestOneLeaveAtATime(t *testing.T) {
 	}
 }
 
+// Quitting while a project is being left happens once that is done.
+func TestQuitWhileLeaving(t *testing.T) {
+	t.Run("back", func(t *testing.T) {
+		c := testConfig(t)
+		c.Path = newProject(t, "shop")
+		a, x := start(t, c)
+		x.waitOn("project-name")
+		release := hold(t, a.current())
+		x.click("back")
+		var quit atomic.Int32
+		a.LeaveThen(func() { quit.Add(1) })
+		a.back() // Does not replace it.
+		release()
+		x.wait(func() bool { return quit.Load() > 0 })
+		if a.current() != nil || quit.Load() != 1 {
+			t.Errorf("quit %d times", quit.Load())
+		}
+	})
+	t.Run("switch", func(t *testing.T) {
+		c := testConfig(t)
+		c.Path = newProject(t, "first")
+		a, x := start(t, c)
+		x.waitOn("project-name")
+		release := hold(t, a.current())
+		a.OpenProject(newProject(t, "second"))
+		x.wait(a.leaving)
+		var quit atomic.Int32
+		a.LeaveThen(func() { quit.Add(1) })
+		release()
+		x.wait(func() bool { return quit.Load() == 1 })
+		if a.current() != nil {
+			t.Error("a project is still open")
+		}
+	})
+	t.Run("unsaved", func(t *testing.T) {
+		a, x, _ := unsaved(t)
+		release := hold(t, a.current())
+		x.click("back")
+		var quit atomic.Int32
+		a.LeaveThen(func() { quit.Add(1) })
+		release()
+		x.waitOn("leave-anyway")
+		x.click("leave-anyway")
+		x.wait(func() bool { return quit.Load() == 1 })
+	})
+	t.Run("newer project", func(t *testing.T) {
+		c := testConfig(t)
+		c.Path = newProject(t, "shop")
+		a, x := start(t, c)
+		x.waitOn("project-name")
+		release := hold(t, a.current())
+		x.click("back")
+		var quit atomic.Int32
+		a.LeaveThen(func() { quit.Add(1) })
+		a.OpenProject(newProject(t, "newest"))
+		release()
+		x.waitProject("newest")
+		if quit.Load() != 0 {
+			t.Error("the app quits")
+		}
+	})
+}
+
+func TestSaveDraftAtOnce(t *testing.T) {
+	c := testConfig(t)
+	c.Path = newProject(t, "shop")
+	a, x := start(t, c)
+	a.SaveDraft() // Nothing is open yet, or nothing is edited.
+	x.waitOn("project-name")
+	must(t, a.current().ws.SetText("one", "fr", workspace.FormOne, "Un"))
+	a.SaveDraft()
+	drafts, err := os.ReadDir(c.StateDir)
+	must(t, err)
+	if len(drafts) != 1 {
+		t.Errorf("%d drafts", len(drafts))
+	}
+}
+
 func TestLeavingIsShown(t *testing.T) {
 	c := testConfig(t)
 	c.Path = newProject(t, "shop")

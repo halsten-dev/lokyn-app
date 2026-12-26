@@ -102,7 +102,7 @@ func (a *App) current() *session {
 // identifies it. Called with mu.
 func (a *App) begin(what string, cancellable bool) int {
 	a.opening++
-	a.waiting, a.next = true, ""
+	a.waiting, a.next, a.afterLeave = true, "", nil
 	a.problem.Set("")
 	a.askLeave(nil)
 	a.cancellable.Set(cancellable)
@@ -205,8 +205,7 @@ func (a *App) adopt(n int, w *workspace.Workspace, created string) bool {
 	defer func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		a.leaves--
-		a.settle()
+		a.endLeave()
 	}()
 
 	before := a.current()

@@ -76,8 +76,10 @@ type App struct {
 	waiting  bool   // The newest request has not ended.
 	next     string // The page to show once nothing is opened or left, or empty for the current one.
 	leaves   int    // How often a project is being left, or is about to be.
-	session  *session
-	question *leaveQuestion
+	// afterLeave is what LeaveThen has to do once the project that is being left is closed.
+	afterLeave func()
+	session    *session
+	question   *leaveQuestion
 
 	// Replaced by tests.
 	openWorkspace func(dir string, o workspace.Options) (*workspace.Workspace, error)

@@ -27,16 +27,43 @@ type purpose struct {
 // LeaveThen closes the open project, if any, and then calls then on another goroutine.
 // Edits that are not exported stay in the recovery draft. If they cannot be saved there,
 // the project stays open and the user is asked; only the button in that question gives
-// them up. While a project is being left already, the call is ignored. If another project
-// is requested meanwhile, that counts and then is not called. It returns at once.
+// them up. While a project is being left already, the call waits for that and takes the
+// place of what should follow it. If another project is requested meanwhile, that counts
+// and then is not called. It returns at once.
 func (a *App) LeaveThen(then func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.leaves > 0 {
-		return // Such as a double click. It must not count as an answer.
+		a.afterLeave = then
+		return
 	}
+	a.startLeave(then)
+}
+
+// startLeave is called with mu, while no project is being left.
+func (a *App) startLeave(then func()) {
 	n := a.beginLeave()
 	go func() { _ = a.leaveNow(n, nil, purpose{then: then}) }()
+}
+
+// endLeave follows each increase of leaves, with mu.
+func (a *App) endLeave() {
+	a.leaves--
+	if then := a.afterLeave; then != nil && a.leaves == 0 {
+		a.afterLeave = nil
+		a.startLeave(then) // There can be a project again, or still.
+		return
+	}
+	a.settle()
+}
+
+// SaveDraft writes edits that are not exported to the recovery draft without delay, for
+// when the system may end the app at any moment. Leaving asks if this fails, so it does
+// not tell.
+func (a *App) SaveDraft() {
+	if s := a.current(); s != nil {
+		_ = s.ws.SaveDraft()
+	}
 }
 
 // Leave is LeaveThen for the end of the app: it waits until the project is closed, also
@@ -81,28 +108,33 @@ func (a *App) showClosing() {
 }
 
 func (a *App) leaveNow(n int, force *session, p purpose) error {
-	a.switching.Lock()
-	s := a.current()
-	err := a.leave(force)
-	a.switching.Unlock()
-
-	a.mu.Lock()
-	newest := a.opening == n
-	if !newest {
-		p = purpose{}
-	}
-	switch {
-	case err != nil && !a.waiting: // Otherwise adopt asks, for the newer request.
-		a.askLeave(&leaveQuestion{session: s, name: filepath.Base(s.root), err: err, purpose: p})
-	case err == nil && p.open != "":
-		a.openLocked(p.open) // With the same lock, so that no newer request gets lost.
-	}
-	a.leaves--
-	a.settle()
-	a.mu.Unlock()
+	err := a.leaveFor(n, force, &p)
 	if err == nil && p.then != nil {
 		p.then()
 	}
+	return err
+}
+
+// leaveFor leaves the project and does what follows, except for p.then. It clears p if
+// something newer counts.
+func (a *App) leaveFor(n int, force *session, p *purpose) error {
+	a.switching.Lock()
+	defer a.switching.Unlock() // Last, so that the question is about the project that is open.
+	s := a.current()
+	err := a.leave(force)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.opening != n || a.afterLeave != nil {
+		*p = purpose{}
+	}
+	switch {
+	case err != nil && !a.waiting && a.afterLeave == nil: // Otherwise the newer request asks.
+		a.askLeave(&leaveQuestion{session: s, name: filepath.Base(s.root), err: err, purpose: *p})
+	case err == nil && p.open != "":
+		a.openLocked(p.open) // With the same lock, so that no newer request gets lost.
+	}
+	a.endLeave()
 	return err
 }
 
@@ -146,7 +178,14 @@ func (a *App) stay() {
 	a.askLeave(nil)
 }
 
-func (a *App) back() { a.LeaveThen(a.checkRecent) }
+// back leaves the project for the start page.
+func (a *App) back() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.leaves == 0 { // Otherwise it is a double click, which is no answer to a question.
+		a.startLeave(a.checkRecent)
+	}
+}
 
 // leaveNotice shows the question. The buttons are below the text, which is long.
 func (a *App) leaveNotice() fluidui.Element {
