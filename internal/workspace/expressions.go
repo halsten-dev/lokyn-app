@@ -37,7 +37,13 @@ type ExpressionDetail struct {
 	// Reset: after a scan, Var can be the ID of another expression.
 	Fingerprint string
 	// Keys holds the linked keys. Those of an ignored expression are inactive.
-	Keys     engine.Keys
+	Keys engine.Keys
+	// Ignored means that the last decision was to ignore it. If the status is to
+	// review, that decision does not hold any more.
+	Ignored bool
+	// Recorded means that the code of the last decision is known. If it is not, as for
+	// decisions made in the CLI, the review is not due to a change of the code.
+	Recorded bool
 	Snippets []Snippet // One for each use.
 	// Suggestions holds earlier decisions that may be for this expression, if it is
 	// unresolved. None applies until the user confirms it, with Link or Ignore.
@@ -172,6 +178,8 @@ func (w *Workspace) Expression(v engine.Var) (ExpressionDetail, bool) {
 		Scope:         found.Scope,
 		Fingerprint:   engine.Fingerprint(found, w.found.Vars),
 		Keys:          slices.Clone(w.current.links.keys[v]),
+		Ignored:       w.current.links.ignored[v],
+		Recorded:      w.current.links.fingerprints[v] != "",
 		Suggestions:   w.suggestions(found),
 	}
 	for _, use := range found.Uses {

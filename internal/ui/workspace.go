@@ -66,7 +66,9 @@ func (a *App) refresh(s *session) {
 	a.view.Set(v)
 	a.showFilters(v)
 	a.showKeys(s)
+	a.showExpressions(s)
 	a.post(a.showDetail)
+	a.post(a.showExpression)
 }
 
 // resetPage forgets what the page showed of the project before.
@@ -74,6 +76,7 @@ func (a *App) resetPage() {
 	a.filter.Set(filterAll)
 	a.search.Set("")
 	a.selected.Set(selection{})
+	a.expression.Set("")
 	a.info.Set("")
 	a.translation.reset()
 	for _, open := range a.dialogs() {
@@ -111,7 +114,13 @@ func (a *App) workspacePage() fluidui.Element {
 		return fluidui.Button(lokyn.L("Rescan")).ID(id).Variant(fluidui.Outline).OnClick(a.rescanNow)
 	}
 	later := fluidui.Computed(a.filter, isLater)
-	keys := fluidui.Computed(a.filter, func(id string) bool { return !isLater(id) })
+	list := fluidui.Computed(a.filter, func(id string) bool { return !isLater(id) })
+	locked := fluidui.Computed2(a.filter, a.view, func(id string, v projectView) string {
+		if id != filterExpressions {
+			return ""
+		}
+		return lockedText(v)
+	})
 	// The toolbar comes before the panels, so they are fitted before both.
 	return fluidui.ScrollArea(fluidui.FlexColumn(
 		a.toolbar(),
@@ -127,14 +136,19 @@ func (a *App) workspacePage() fluidui.Element {
 		fluidui.FlexColumn(
 			notice("left-out", fluidui.ToneWarning, text(func(v projectView) string { return v.LeftOut })),
 			a.translationPanel(),
+			notice("locked", fluidui.ToneNone, locked),
 			fluidui.FlexRow(
 				a.filterPanel(),
-				fluidui.FlexRow(a.listPanel(), a.detailPanel()).Gap(16).Grow(1).Basis(fluidui.Px(0)).
-					MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)).BindVisible(keys),
+				fluidui.FlexRow(
+					a.listPanel(),
+					a.detailPanel().BindVisible(a.showsKeys()),
+					a.expressionPanel().BindVisible(a.showsExpressions()),
+				).Gap(16).Grow(1).Basis(fluidui.Px(0)).
+					MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)).BindVisible(list),
 				a.laterPanel().BindVisible(later),
 			).Gap(16).Fluid().Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(minPageHeight)),
 		).Gap(12).Fluid().Grow(1).BindVisible(a.decided()),
-	).Gap(12).Padding(16, 16, 16, 16).Fluid().MinHeight(fluidui.Percent(100))).Fill().WithBeforeLayout(fitPanels)
+	).Gap(12).Padding(16, 16, 16, 16).Fluid().MinHeight(fluidui.Percent(100))).Fill().WithBeforeLayout(a.fitPanels)
 }
 
 // decided tells whether nothing waits for the user's decision about a draft.
@@ -144,7 +158,7 @@ func (a *App) decided() fluidui.Ref[bool] {
 
 // fitPanels gives the filters a column of their own, and a button its text, only if there
 // is room for it.
-func fitPanels(ui *fluidui.UI, _ *fluidui.Widget) {
+func (a *App) fitPanels(ui *fluidui.UI, _ *fluidui.Widget) {
 	width := ui.Viewport.W
 	narrow := width < 760
 	set := func(id string, f func(*fluidui.Widget)) {
@@ -159,6 +173,9 @@ func fitPanels(ui *fluidui.UI, _ *fluidui.Widget) {
 	part := 0.33
 	if narrow {
 		part = 0.41
+	}
+	if a.filter.Get() == filterExpressions { // The code needs the room more.
+		part -= 0.05
 	}
 	set(listPanel, func(w *fluidui.Widget) { w.Flex.Width = fluidui.Px(min(width*part, 380)) })
 }
@@ -228,6 +245,10 @@ func (a *App) onKey(ui *fluidui.UI, key fluidui.Key, mods fluidui.Modifiers) boo
 			a.enterList()
 			return true
 		}
+		if ui.Focused() == addKeyInput && key == fluidui.KeyEnter { // Its choices are closed.
+			a.addTyped()
+			return true
+		}
 		return false
 	}
 	command, other := mods.Control, mods.Meta
@@ -238,6 +259,8 @@ func (a *App) onKey(ui *fluidui.UI, key fluidui.Key, mods fluidui.Modifiers) boo
 		return false
 	}
 	switch key = fluidui.Key(strings.ToLower(string(key))); {
+	case key == fluidui.KeyV && ui.Focused() == addKeyInput && ui.Clipboard != nil:
+		a.pasteKeys(ui)
 	case inTextField(ui) && (key == fluidui.KeyZ || key == fluidui.KeyY):
 		// The field has an undo of its own. That of the app could change something else.
 		a.tellNoUndo(ui, key == fluidui.KeyY || mods.Shift)
@@ -263,7 +286,11 @@ func (a *App) onKey(ui *fluidui.UI, key fluidui.Key, mods fluidui.Modifiers) boo
 	case key == fluidui.KeyE:
 		a.export()
 	case key == fluidui.KeyEnter:
-		a.nextMissing()
+		if a.filter.Get() == filterExpressions {
+			a.nextExpression()
+		} else {
+			a.nextMissing()
+		}
 	default:
 		return false
 	}

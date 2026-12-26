@@ -28,9 +28,17 @@ var keyFilters = map[string]workspace.Filter{
 }
 
 // isLater tells whether the view of a filter does not exist yet.
-func isLater(id string) bool {
+func isLater(id string) bool { return !isKeys(id) && id != filterExpressions }
+
+func isKeys(id string) bool {
 	_, keys := keyFilters[id]
-	return !keys
+	return keys
+}
+
+func (a *App) showsKeys() fluidui.Ref[bool] { return fluidui.Computed(a.filter, isKeys) }
+
+func (a *App) showsExpressions() fluidui.Ref[bool] {
+	return fluidui.Computed(a.filter, func(id string) bool { return id == filterExpressions })
 }
 
 type filterRow struct {
@@ -107,8 +115,6 @@ func filterOptions(rows []filterRow) []fluidui.SelectOption {
 func (a *App) laterPanel() fluidui.Element {
 	text := fluidui.Computed2(a.filter, a.view, func(id string, v projectView) string {
 		switch id {
-		case filterExpressions:
-			return fmt.Sprintf(lokyn.P("%d expressions of the code need a decision.", v.Counts.Expressions), v.Counts.Expressions)
 		case filterRenames:
 			return fmt.Sprintf(lokyn.P("%d keys may have been renamed in the code.", v.Renames), v.Renames)
 		}

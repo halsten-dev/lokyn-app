@@ -422,3 +422,17 @@ frames, so what a short goroutine sets is in it.
   its number, tells its row.
 - With `WAILS_FLUIDUI_MCP` the headless recipe above can also click, type and take
   pictures of any state.
+
+## Expressions screen findings (run in tests, read)
+
+- `NewTextView` numbers its lines from 1 only. To show a part of a file, write the numbers
+  into the text. It scrolls sideways with the keyboard too, and `SetText` scrolls to the top.
+  A sign such as "▶" can be wider than the other characters of the monospace font.
+- `NewCombobox` drops the typed text when its choices close or it loses the focus, without
+  `OnQueryChange`. `SetComboboxQuery` in `OnOpenChange(false)` brings it back. Escape in a
+  field with closed choices empties it, also without telling.
+- A combobox lays out every option in each frame: give it the best 40, not all.
+- A one-line field drops line breaks on paste, so several lines become one text. Take
+  Ctrl+V in `UI.OnKey` and use `ReadClipboardText`. `UI.Clipboard` is nil in a test.
+- Scrolling by key is animated. A test without a window has to call `StepScroll`.
+- `Draw` does not paint the background: `Renderer.Fill` it first for a picture in a test.

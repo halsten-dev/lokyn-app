@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -63,6 +64,12 @@ func openRows(list fluidui.Element, open func()) fluidui.Element {
 
 // onRowEnter calls do when Enter is pressed on a row of a list, which it selects.
 func onRowEnter(list fluidui.Element, do func()) fluidui.Element {
+	return onRowKey(list, fluidui.KeyEnter, func(*fluidui.UI, int) { do() })
+}
+
+// onRowKey calls do with the place of the row when a key is pressed on a row of a list, and
+// not on a control in the row.
+func onRowKey(list fluidui.Element, wanted fluidui.Key, do func(ui *fluidui.UI, row int)) fluidui.Element {
 	rows := list.Widget.ID + ":row:"
 	// A row does not pass Enter on. The list makes the rows as it needs them and then
 	// uses them again for other values.
@@ -76,10 +83,13 @@ func onRowEnter(list fluidui.Element, do func()) fluidui.Element {
 			selects := row.OnKey
 			row.OnKey = func(key fluidui.Key, mods fluidui.Modifiers) bool {
 				handled := selects(key, mods)
-				if handled && key == fluidui.KeyEnter {
-					do()
+				if key != wanted || mods != (fluidui.Modifiers{}) || ui.Focused() != row.ID {
+					return handled
 				}
-				return handled
+				if row.Bounds.H > 0 {
+					do(ui, int(math.Round(row.Bounds.Y/row.Bounds.H)))
+				}
+				return true
 			}
 		}
 	})

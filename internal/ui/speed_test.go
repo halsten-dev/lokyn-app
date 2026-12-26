@@ -12,6 +12,36 @@ import (
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
+// frame is what the window does between two pictures, without drawing.
+func (x *harness) frame() {
+	x.t.Helper()
+	x.ui.Flush()
+	must(x.t, x.ui.Layout(x.ui.Viewport))
+	x.ui.Update(16 * time.Millisecond)
+}
+
+// measureSpeed counts the best of some times, so that a busy machine does not matter. The
+// worst is only told.
+func measureSpeed(t *testing.T, x *harness, what string, times int, f func(i int)) {
+	t.Helper()
+	limit := 100 * time.Millisecond
+	if raceEnabled {
+		limit *= 20
+	}
+	best, worst := time.Hour, time.Duration(0)
+	for i := range times {
+		start := time.Now()
+		f(i)
+		took := time.Since(start)
+		best, worst = min(best, took), max(worst, took)
+		x.settle()
+	}
+	t.Logf("%-38s best %v, worst %v", what, best.Round(10*time.Microsecond), worst.Round(10*time.Microsecond))
+	if best > limit {
+		t.Errorf("%s took %v, want under %v", what, best, limit)
+	}
+}
+
 // Typing, filtering and moving stay smooth with 10,000 keys.
 func TestSpeed(t *testing.T) {
 	const count = 10_000
@@ -31,32 +61,8 @@ func TestSpeed(t *testing.T) {
 		"tr/en.json": "{" + strings.Join(texts["en"], ",") + "}", "tr/fr.json": "{" + strings.Join(texts["fr"], ",") + "}"})
 	x.wait(func() bool { return len(a.rows.Get()) == count })
 
-	// frame is what the window does between two pictures, without drawing.
-	frame := func() {
-		x.ui.Flush()
-		must(t, x.ui.Layout(x.ui.Viewport))
-		x.ui.Update(16 * time.Millisecond)
-	}
-	limit := 100 * time.Millisecond
-	if raceEnabled {
-		limit *= 20
-	}
-	// The best of some, so that a busy machine does not count. The worst is only told.
-	measure := func(what string, times int, f func(i int)) {
-		t.Helper()
-		best, worst := time.Hour, time.Duration(0)
-		for i := range times {
-			start := time.Now()
-			f(i)
-			took := time.Since(start)
-			best, worst = min(best, took), max(worst, took)
-			x.settle()
-		}
-		t.Logf("%-38s best %v, worst %v", what, best.Round(10*time.Microsecond), worst.Round(10*time.Microsecond))
-		if best > limit {
-			t.Errorf("%s took %v, want under %v", what, best, limit)
-		}
-	}
+	frame := x.frame
+	measure := func(what string, times int, f func(i int)) { t.Helper(); measureSpeed(t, x, what, times, f) }
 
 	measure("a frame without a change", 20, func(int) { frame() })
 	x.pick("Key number 1")

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/halsten-dev/lokyn"
 
@@ -191,8 +192,28 @@ func brokenText(broken []engine.BrokenFile) string {
 func leaveMessage(q *leaveQuestion) string {
 	text := fmt.Sprintf(lokyn.L("%s was not closed, because its edits that are not exported could not be saved for later. If you leave anyway, these edits are lost."), q.name) +
 		"\n" + detail(q.err)
+	var lists *unconfirmedError
+	if errors.As(q.err, &lists) {
+		n := len(lists.expressions)
+		text = fmt.Sprintf(lokyn.P("%s was not closed, because you changed the key lists of %d expressions without confirming them. If you leave anyway, these changes are lost. All other edits are kept.", n), q.name, n) +
+			"\n" + someLines(lists.expressions)
+	}
 	if q.created != "" {
 		text = fmt.Sprintf(lokyn.L("The new project in %s was created."), q.created) + "\n" + text
+	}
+	return text
+}
+
+// someLines lists texts, but not very many.
+func someLines(texts []string) string {
+	const most = 5
+	rest := len(texts) - most
+	if rest > 0 {
+		texts = texts[:most]
+	}
+	text := "• " + strings.Join(texts, "\n• ")
+	if rest > 0 {
+		text += "\n" + fmt.Sprintf(lokyn.P("and %d more", rest), rest)
 	}
 	return text
 }

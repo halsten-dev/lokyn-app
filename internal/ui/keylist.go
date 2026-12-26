@@ -124,18 +124,26 @@ func (a *App) listPanel() fluidui.Element {
 	}
 	list := onRowEnter(fluidui.List(a.rows, keyRowElement).ID(keyList).Key(keyRow.ID).Select(chosen).
 		AccessibleName(lokyn.L("Keys")), a.editFirst)
-	some := fluidui.Computed(a.noRows, func(text string) bool { return text == "" })
+	some := func(on fluidui.Ref[bool], none fluidui.Ref[string]) fluidui.Ref[bool] {
+		return fluidui.Computed2(on, none, func(on bool, none string) bool { return on && none == "" })
+	}
+	why := func(on fluidui.Ref[bool], none fluidui.Ref[string]) fluidui.Ref[bool] {
+		return fluidui.Computed2(on, none, func(on bool, none string) bool { return on && none != "" })
+	}
+	keys, expressions := a.showsKeys(), a.showsExpressions()
 	return fluidui.FlexColumn(
 		a.filterChoice(),
 		fluidui.FlexRow(
 			fluidui.Input().ID(searchField).Placeholder(lokyn.L("Search…")).
-				AccessibleName(lokyn.L("Search keys and texts")).
-				WithTooltip(withShortcut(lokyn.L("Search keys and texts"), shortcut("F"))).
+				AccessibleName(lokyn.L("Search this list")).
+				WithTooltip(withShortcut(lokyn.L("Search this list"), shortcut("F"))).
 				BindValue(a.search).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)),
-			iconButton("new-key", lucide.Plus, lokyn.L("New key"), shortcut("N"), a.askNewKey),
+			iconButton("new-key", lucide.Plus, lokyn.L("New key"), shortcut("N"), a.askNewKey).BindVisible(keys),
 		).Gap(4).Align(fluidui.AlignCenter).Fluid().NoShrink(),
-		fluidui.Text("").ID("no-rows").BindText(a.noRows).Muted().BindVisible(filled(a.noRows)),
-		list.Fluid().BindVisible(some),
+		fluidui.Text("").ID("no-rows").BindText(a.noRows).Muted().BindVisible(why(keys, a.noRows)),
+		list.Fluid().BindVisible(some(keys, a.noRows)),
+		fluidui.Text("").ID("no-expressions").BindText(a.noExpressions).Muted().BindVisible(why(expressions, a.noExpressions)),
+		a.expressionListElement().Fluid().BindVisible(some(expressions, a.noExpressions)),
 	).ID(listPanel).Gap(8).NoShrink().Height(fluidui.Percent(100))
 }
 
@@ -197,9 +205,15 @@ func (a *App) revealSelected(ui *fluidui.UI) {
 // enterList moves the focus from the search field to the list, on the selected key or
 // else the first.
 func (a *App) enterList() {
-	if s := a.current(); s != nil {
-		a.showKeys(s)
+	s := a.current()
+	if s == nil {
+		return
 	}
+	if a.filter.Get() == filterExpressions {
+		a.enterExpressions(s)
+		return
+	}
+	a.showKeys(s)
 	rows := a.rows.Get()
 	if len(rows) == 0 {
 		return

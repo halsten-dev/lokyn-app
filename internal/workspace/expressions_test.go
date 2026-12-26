@@ -739,6 +739,31 @@ func TestExpressionChangedSinceShown(t *testing.T) {
 	requireError(t, w.Reset(d.Var, d.Fingerprint), ErrUnknownExpression)
 }
 
+// While an expression is to review, its detail tells what was decided before.
+func TestExpressionEarlierDecision(t *testing.T) {
+	root := newProject(t, files{"a.go": source(`lokyn.L(x)`, `lokyn.L(y)`, `lokyn.L(z)`)})
+	link(t, root, "x", "a")
+	ignored := expression(t, open(t, root), "y").Var
+	store(t, root, map[engine.Var]engine.Keys{ignored: {"b"}}, ignored)
+	w := open(t, root)
+	requireLink(t, w, "y", engine.VariableReview, "b")
+	if d := expression(t, w, "y"); !d.Ignored || d.Recorded {
+		t.Errorf("y: ignored %v, recorded %v", d.Ignored, d.Recorded)
+	}
+	if d := expression(t, w, "x"); d.Ignored || !d.Recorded {
+		t.Errorf("x: ignored %v, recorded %v", d.Ignored, d.Recorded)
+	}
+	if d := expression(t, w, "z"); d.Ignored || d.Recorded {
+		t.Errorf("z: ignored %v, recorded %v", d.Ignored, d.Recorded)
+	}
+	must(t, ignoreShown(w, ignored))
+	write(t, root, files{"a.go": source(`if len(y) > 0 { lokyn.L(y) }`, `lokyn.L(y)`)})
+	rescan(t, w)
+	if d := expression(t, w, "y"); d.Status != engine.VariableReview || !d.Ignored || !d.Recorded {
+		t.Errorf("y: %s, ignored %v, recorded %v", d.Status, d.Ignored, d.Recorded)
+	}
+}
+
 func TestExpressionKeysThatOnlyLinksName(t *testing.T) {
 	w := openFiles(t, files{
 		"a.go":       source(`lokyn.L(x)`, `lokyn.L(y)`, `lokyn.L("literal")`, `lokyn.P(x+y, 2)`),

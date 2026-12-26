@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/halsten-dev/lokyn"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
@@ -15,6 +18,21 @@ type leaveQuestion struct {
 	err     error  // Why the edits cannot be saved for later.
 	created string // The folder of a project that was created just before, or empty.
 	purpose purpose
+	consent consent // What the user has agreed to before this question.
+}
+
+// consent is what may be lost by leaving. Each question asks for one of them only.
+type consent struct {
+	lists bool     // Changes to lists of keys that are not confirmed.
+	edits *session // The project whose edits may be lost.
+}
+
+// unconfirmedError says that lists of keys have changes that are not confirmed. They are
+// in no draft, since nothing that is not confirmed may ever be taken for a decision.
+type unconfirmedError struct{ expressions []string }
+
+func (e *unconfirmedError) Error() string {
+	return "unconfirmed changes to the lists of " + strings.Join(e.expressions, ", ")
 }
 
 // purpose is what the user leaves a project for. It is dropped if the user asks for
@@ -43,7 +61,7 @@ func (a *App) LeaveThen(then func()) {
 // startLeave is called with mu, while no project is being left.
 func (a *App) startLeave(then func()) {
 	n := a.beginLeave()
-	go func() { _ = a.leaveNow(n, nil, purpose{then: then}) }()
+	go func() { _ = a.leaveNow(n, consent{}, purpose{then: then}) }()
 }
 
 // endLeave follows each increase of leaves, with mu.
@@ -67,15 +85,17 @@ func (a *App) SaveDraft() {
 }
 
 // Leave is LeaveThen for the end of the app: it waits until the project is closed, also
-// if it is being left already. Not to be called on the UI thread.
+// if it is being left already. Nobody can be asked then, so lists of keys that are not
+// confirmed are lost. Not to be called on the UI thread.
 func (a *App) Leave() error {
 	a.mu.Lock()
 	n := a.beginLeave()
 	a.mu.Unlock()
-	return a.leaveNow(n, nil, purpose{})
+	return a.leaveNow(n, consent{lists: true}, purpose{})
 }
 
-// leaveAnyway is the answer to the question, and the only way to lose edits.
+// leaveAnyway is the answer to the question, and the only way to lose edits. It agrees only
+// to what the question was about.
 func (a *App) leaveAnyway() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -83,8 +103,15 @@ func (a *App) leaveAnyway() {
 	if q == nil || a.leaves > 0 {
 		return
 	}
+	agreed := q.consent
+	var lists *unconfirmedError
+	if errors.As(q.err, &lists) {
+		agreed.lists = true
+	} else {
+		agreed.edits = q.session
+	}
 	n := a.beginLeave()
-	go func() { _ = a.leaveNow(n, q.session, q.purpose) }()
+	go func() { _ = a.leaveNow(n, agreed, q.purpose) }()
 }
 
 // beginLeave drops a project that is just being opened, and shows that the open one is
@@ -107,8 +134,8 @@ func (a *App) showClosing() {
 	}
 }
 
-func (a *App) leaveNow(n int, force *session, p purpose) error {
-	err := a.leaveFor(n, force, &p)
+func (a *App) leaveNow(n int, agreed consent, p purpose) error {
+	err := a.leaveFor(n, agreed, &p)
 	if err == nil && p.then != nil {
 		p.then()
 	}
@@ -117,11 +144,11 @@ func (a *App) leaveNow(n int, force *session, p purpose) error {
 
 // leaveFor leaves the project and does what follows, except for p.then. It clears p if
 // something newer counts.
-func (a *App) leaveFor(n int, force *session, p *purpose) error {
+func (a *App) leaveFor(n int, agreed consent, p *purpose) error {
 	a.switching.Lock()
 	defer a.switching.Unlock() // Last, so that the question is about the project that is open.
 	s := a.current()
-	err := a.leave(force)
+	err := a.leave(agreed)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -130,7 +157,7 @@ func (a *App) leaveFor(n int, force *session, p *purpose) error {
 	}
 	switch {
 	case err != nil && !a.waiting && a.afterLeave == nil: // Otherwise the newer request asks.
-		a.askLeave(&leaveQuestion{session: s, name: filepath.Base(s.root), err: err, purpose: *p})
+		a.askLeave(&leaveQuestion{session: s, name: filepath.Base(s.root), err: err, purpose: *p, consent: agreed})
 	case err == nil && p.open != "":
 		a.openLocked(p.open) // With the same lock, so that no newer request gets lost.
 	}
@@ -139,16 +166,24 @@ func (a *App) leaveFor(n int, force *session, p *purpose) error {
 }
 
 // leave closes the open project after its running work is cancelled and has ended. If
-// its edits cannot be saved for later it goes on, unless it is force. Called with
-// switching, while leaves is not 0.
-func (a *App) leave(force *session) error {
+// its edits cannot be saved for later, or there are lists of keys to confirm, it goes on,
+// unless the user agreed to lose them. Called with switching, while leaves is not 0.
+func (a *App) leave(agreed consent) error {
 	s := a.current()
 	if s == nil {
 		return nil
 	}
+	if lists := a.unconfirmed.Get().in(s); len(lists) > 0 && !agreed.lists {
+		e := &unconfirmedError{}
+		for _, r := range lists {
+			e.expressions = append(e.expressions, oneLine(r.Expression)+" ("+place(r.File, r.Line)+")")
+		}
+		slices.Sort(e.expressions)
+		return e
+	}
 	s.stop()
 	if err := s.ws.Close(); err != nil {
-		if s != force {
+		if s != agreed.edits {
 			a.begins(s)
 			return err
 		}

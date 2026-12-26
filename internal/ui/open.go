@@ -211,7 +211,7 @@ func (a *App) adopt(n int, w *workspace.Workspace, created string) bool {
 	}()
 
 	before := a.current()
-	if err := a.leave(nil); err != nil {
+	if err := a.leave(consent{}); err != nil {
 		a.finish(n, pageWorkspace, func() {
 			a.askLeave(&leaveQuestion{session: before, name: filepath.Base(before.root), err: err, created: created,
 				purpose: purpose{open: root}})
@@ -231,8 +231,11 @@ func (a *App) adopt(n int, w *workspace.Workspace, created string) bool {
 	a.scanning.Set("")
 	a.outside.Set(false)
 	a.resetPage()
+	a.version.Add(1)
 	s.ws.OnChange(func() {
+		a.version.Add(1)
 		s.touch()
+		a.post(a.showExpression) // Not only with the rest: a check of its keys is outdated.
 		signal(s.changed)
 	})
 	a.begins(s)

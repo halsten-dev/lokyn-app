@@ -5,10 +5,12 @@ package ui
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/halsten-dev/lokyn"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 
+	"github.com/halsten-dev/lokyn-app/engine"
 	"github.com/halsten-dev/lokyn-app/internal/deepl"
 	"github.com/halsten-dev/lokyn-app/internal/settings"
 	"github.com/halsten-dev/lokyn-app/internal/watch"
@@ -72,13 +74,22 @@ type App struct {
 	rows           *fluidui.Property[[]keyRow]
 	noRows         *fluidui.Property[string] // Why there are none, or empty.
 	info           *fluidui.Property[string] // What the last action did not do, or empty.
-	listing        sync.Mutex                // Guards shown.
+	listing        sync.Mutex                // Guards shown and shownVars.
 	shown          shownKeys
+	shownVars      shownExpressions
 	toReveal       atomic.Bool // The list has to scroll to the selected key.
 	detail         keyDetail   // Belongs to the UI thread, except its properties.
 	askSingular    *fluidui.Property[bool]
 	newKey         newKeyForm
 	translation    translation
+
+	// expression is the selected one, or empty.
+	expression          *fluidui.Property[engine.Var]
+	expressionRowsShown *fluidui.Property[[]expressionRow]
+	noExpressions       *fluidui.Property[string] // Why there are none, or empty.
+	links               linkEditor                // Belongs to the UI thread, except its properties.
+	unconfirmed         *fluidui.Property[unconfirmedLists]
+	version             atomic.Int64 // Counts the changes of the open project.
 
 	picking atomic.Bool
 	saving  sync.Mutex // Held while the settings are written. Taken before mu.
@@ -103,52 +114,74 @@ type App struct {
 	startWatch    func(root string, extra []string, on func(watch.Kind)) (stop func(), err error)
 	newTranslator func(key string) workspace.Translator
 	closed        func(root string) // Told when a project that nobody waits for is closed.
+	checkLink     func(*workspace.Workspace, engine.Var, engine.Key) (keyCheck, bool)
+	// checkTime is how long the UI thread may check keys before the rest goes to the
+	// background.
+	checkTime time.Duration
 }
 
 func New(c Config) *App {
 	a := &App{
-		config:        c,
-		page:          fluidui.NewProperty(pageStart),
-		loading:       fluidui.NewProperty(""),
-		cancellable:   fluidui.NewProperty(false),
-		problem:       fluidui.NewProperty(""),
-		leaveProblem:  fluidui.NewProperty(""),
-		recent:        fluidui.NewProperty([]recentProject(nil)),
-		create:        newCreateForm(),
-		view:          fluidui.NewProperty(projectView{}),
-		watching:      fluidui.NewProperty(""),
-		scanning:      fluidui.NewProperty(""),
-		outside:       fluidui.NewProperty(false),
-		deciding:      fluidui.NewProperty(false),
-		askDiscard:    fluidui.NewProperty(false),
-		filter:        fluidui.NewProperty(filterAll),
-		search:        fluidui.NewProperty(""),
-		selected:      fluidui.NewProperty(selection{}),
-		filters:       fluidui.NewProperty(filterRows(projectView{})),
-		rows:          fluidui.NewProperty([]keyRow(nil)),
-		noRows:        fluidui.NewProperty(""),
-		info:          fluidui.NewProperty(""),
-		detail:        newKeyDetail(),
-		askSingular:   fluidui.NewProperty(false),
-		newKey:        newNewKeyForm(),
-		translation:   newTranslation(),
+		config:       c,
+		page:         fluidui.NewProperty(pageStart),
+		loading:      fluidui.NewProperty(""),
+		cancellable:  fluidui.NewProperty(false),
+		problem:      fluidui.NewProperty(""),
+		leaveProblem: fluidui.NewProperty(""),
+		recent:       fluidui.NewProperty([]recentProject(nil)),
+		create:       newCreateForm(),
+		view:         fluidui.NewProperty(projectView{}),
+		watching:     fluidui.NewProperty(""),
+		scanning:     fluidui.NewProperty(""),
+		outside:      fluidui.NewProperty(false),
+		deciding:     fluidui.NewProperty(false),
+		askDiscard:   fluidui.NewProperty(false),
+		filter:       fluidui.NewProperty(filterAll),
+		search:       fluidui.NewProperty(""),
+		selected:     fluidui.NewProperty(selection{}),
+		filters:      fluidui.NewProperty(filterRows(projectView{})),
+		rows:         fluidui.NewProperty([]keyRow(nil)),
+		noRows:       fluidui.NewProperty(""),
+		info:         fluidui.NewProperty(""),
+		detail:       newKeyDetail(),
+		askSingular:  fluidui.NewProperty(false),
+		newKey:       newNewKeyForm(),
+		translation:  newTranslation(),
+
+		expression:          fluidui.NewProperty(engine.Var("")),
+		expressionRowsShown: fluidui.NewProperty([]expressionRow(nil)),
+		noExpressions:       fluidui.NewProperty(""),
+		links:               newLinkEditor(),
+		unconfirmed:         fluidui.NewProperty(unconfirmedLists{}),
+
 		settings:      c.Settings,
 		openWorkspace: workspace.Open,
 		startWatch:    watch.Start,
 		newTranslator: func(key string) workspace.Translator { return deepl.New(key) },
 		closed:        func(string) {},
+		checkLink:     checkLink,
+		checkTime:     8 * time.Millisecond,
 	}
 	show := func() {
 		if s := a.current(); s != nil {
 			s.touch()
 		}
 	}
-	a.filter.Watch(func(string) { a.info.Set(""); show() })
+	a.filter.Watch(func(string) {
+		a.info.Set("")
+		show()
+		a.post(a.showExpression)
+	})
 	a.search.Watch(func(string) { a.info.Set(""); show() })
 	a.selected.Watch(func(selection) {
 		a.info.Set("")
 		show()
 		a.post(a.showDetail)
+	})
+	a.expression.Watch(func(engine.Var) {
+		a.info.Set("")
+		show()
+		a.post(a.showExpression)
 	})
 	a.showRecent(c.Settings.Recent)
 	return a

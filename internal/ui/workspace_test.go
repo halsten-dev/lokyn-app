@@ -182,8 +182,9 @@ func TestFilters(t *testing.T) {
 }
 
 func TestLaterViews(t *testing.T) {
-	_, x := project(t, small)
-	x.filter("Expressions")
+	_, x := project(t, files{"a.go": calls(`lokyn.L("Save all the files")`), "tr/en.json": `{"Save all the filse": "Save"}`})
+	x.wait(func() bool { return x.count("Possible renames") == "1" })
+	x.filter("Possible renames")
 	x.waitOn("later")
 	if x.on(searchField) {
 		t.Error("the key list is still shown")

@@ -98,7 +98,7 @@ func (a *App) canTranslate() (*session, bool) {
 // can replace texts.
 func (a *App) translateSelected() {
 	chosen := a.selected.Get()
-	if !chosen.On {
+	if !chosen.On || !isKeys(a.filter.Get()) { // Otherwise the user does not see it.
 		a.info.Set(lokyn.L("First select a key in the list."))
 		return
 	}
