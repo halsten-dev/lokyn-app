@@ -16,6 +16,8 @@ var (
 	ErrNoTranslator = errors.New("there is no translation service; enter a DeepL key in the app settings")
 	// ErrTranslating refuses a second translation job.
 	ErrTranslating = errors.New("a translation is already running; wait for it or cancel it")
+
+	errNoTranslation = errors.New("the service answered with an empty text; translate it by hand")
 )
 
 // TranslateResult tells what a translation job did, also when it failed.
@@ -23,8 +25,14 @@ type TranslateResult struct {
 	// Translated counts the texts that were filled with a translation.
 	Translated int
 	// Rejected holds the keys with a text that the service could not translate, or not
-	// without losing a placeholder.
-	Rejected []engine.Key
+	// without losing a placeholder, each once.
+	Rejected []Rejection
+}
+
+// Rejection tells why texts of a key were not translated.
+type Rejection struct {
+	Key engine.Key
+	Err error // Names every language concerned.
 }
 
 // SetTranslator replaces the translator, also by nil. A running job keeps its own.
@@ -179,9 +187,10 @@ func (j *job) translateKey(ctx context.Context, was KeyRow) error {
 			j.refuse(f.lang, err)
 		case errors.Is(err, deepl.ErrPlaceholder), errors.Is(err, deepl.ErrText),
 			err == nil && strings.TrimSpace(text) == "": // Text is never replaced by nothing.
-			if !slices.Contains(j.result.Rejected, f.key) {
-				j.result.Rejected = append(j.result.Rejected, f.key)
+			if err == nil {
+				err = errNoTranslation
 			}
+			j.reject(f, err)
 		case err != nil:
 			j.keep(mains, translated)
 			return fmt.Errorf("translating key %q to %q: %w", f.key, f.lang, err)
@@ -202,6 +211,20 @@ func (j *job) keep(mains []fill, wanted bool) {
 		if wanted {
 			j.fills[main.field] = main
 		}
+	}
+}
+
+// reject notes why a text was not translated. Both forms of a plural often fail for
+// the same reason, which is noted once.
+func (j *job) reject(f field, err error) {
+	err = fmt.Errorf("translating to %q: %w", f.lang, err)
+	i := slices.IndexFunc(j.result.Rejected, func(r Rejection) bool { return r.Key == f.key })
+	if i < 0 {
+		j.result.Rejected = append(j.result.Rejected, Rejection{f.key, err})
+		return
+	}
+	if known := j.result.Rejected[i].Err; !strings.Contains(known.Error(), err.Error()) {
+		j.result.Rejected[i].Err = errors.Join(known, err)
 	}
 }
 

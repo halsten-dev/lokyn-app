@@ -61,7 +61,14 @@ func openFake(t *testing.T, content files) (*Workspace, *fake, string) {
 
 func requireResult(t *testing.T, got TranslateResult, translated int, rejected ...engine.Key) {
 	t.Helper()
-	if got.Translated != translated || !slices.Equal(got.Rejected, rejected) {
+	var keys []engine.Key
+	for _, r := range got.Rejected {
+		keys = append(keys, r.Key)
+		if r.Err == nil {
+			t.Errorf("key %q was rejected without a reason", r.Key)
+		}
+	}
+	if got.Translated != translated || !slices.Equal(keys, rejected) {
 		t.Errorf("result = %+v, want %d and %q", got, translated, rejected)
 	}
 }
@@ -579,4 +586,36 @@ func TestTranslateFailedKeyChangesNothing(t *testing.T) {
 	_, err = w.TranslateKey(t.Context(), "a", false)
 	must(t, err)
 	requireTexts(t, w, "a", "en=a fr=x")
+}
+
+func TestTranslateRejectedTellsWhy(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, files{"a.go": source(`lokyn.P("p", 2)`, `lokyn.L("s")`)})
+	project, err := engine.ProjectNew(root, "tr", []string{"en", "de", "fr"})
+	must(t, err)
+	must(t, engine.ProjectSave(&project))
+	w, f := open(t, root), &fake{}
+	w.SetTranslator(f)
+	f.on = func(_ context.Context, text string) (string, error) {
+		if text == "p" {
+			return "", fmt.Errorf("lost {{.N}}: %w", deepl.ErrPlaceholder)
+		}
+		return " ", nil
+	}
+	result, err := w.TranslateMissing(t.Context(), false, nil)
+	must(t, err)
+	requireResult(t, result, 0, "p", "s")
+	reason := result.Rejected[0].Err
+	requireError(t, reason, deepl.ErrPlaceholder)
+	for _, part := range []string{`"de"`, `"fr"`, "lost {{.N}}"} {
+		if !strings.Contains(reason.Error(), part) {
+			t.Errorf("reason %q does not contain %s", reason, part)
+		}
+	}
+	if n := strings.Count(reason.Error(), `"de"`); n != 1 {
+		t.Errorf("the reason for both forms is given %d times", n)
+	}
+	if reason := result.Rejected[1].Err.Error(); !strings.Contains(reason, "empty") {
+		t.Errorf("reason for a blank answer = %q", reason)
+	}
 }
