@@ -108,7 +108,11 @@ func TestExportAllTranslationsIsSortedAndStable(t *testing.T) {
 	project := newTestProject(t, t.TempDir(), ".", "en")
 	data := KeyLangMap{}
 	for _, key := range []Key{"Zebra", "apple", "Delete %s?", "%d entries", "Banana", "Ändern"} {
-		data[key] = map[Lang]Translation{"en": {OneValue: string(key), OtherValue: string(key), IsPlural: key == "%d entries"}}
+		translation := Translation{OneValue: string(key)}
+		if key == "%d entries" {
+			translation.OtherValue, translation.IsPlural = string(key), true
+		}
+		data[key] = map[Lang]Translation{"en": translation}
 	}
 	export := func() string {
 		t.Helper()
@@ -433,5 +437,44 @@ func TestStamp(t *testing.T) {
 	}
 	if _, err := Stamp(&project); err == nil || !strings.Contains(err.Error(), "fr.json") {
 		t.Fatalf("err = %v, want one naming fr.json", err)
+	}
+}
+
+func TestExportRefusesToDropText(t *testing.T) {
+	few := map[string]string{"few": "f"}
+	for name, translation := range map[string]Translation{
+		"singular with only other":    {OtherValue: "o"},
+		"singular with only extra":    {Extra: few},
+		"singular with one and other": {OneValue: "a", OtherValue: "o"},
+		"singular with one and extra": {OneValue: "a", Extra: few},
+		"unknown form":                {IsPlural: true, OneValue: "a", Extra: map[string]string{"several": "s"}},
+		"one twice":                   {IsPlural: true, OneValue: "a", Extra: map[string]string{"one": "b"}},
+		"other twice":                 {IsPlural: true, OtherValue: "o", Extra: map[string]string{"OTHER": "b"}},
+		"extra form twice":            {IsPlural: true, Extra: map[string]string{"few": "a", "Few": "b"}},
+		"invalid unicode":             {OneValue: "caf\xe9"},
+		"invalid unicode in plural":   {IsPlural: true, OtherValue: "caf\xe9"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project, dir := exportRoot(t, "en", "fr")
+			writeFile(t, filepath.Join(dir, "en.json"), "{}\n")
+			data := KeyLangMap{"a key": {"en": {OneValue: "fine"}, "fr": translation}}
+
+			err := ExportAllTranslations(&project, data)
+			if err == nil || !strings.Contains(err.Error(), "fr.json") || !strings.Contains(err.Error(), `"a key"`) {
+				t.Fatalf("err = %v, want one naming fr.json and the key", err)
+			}
+			if got := readFile(t, filepath.Join(dir, "en.json")); got != "{}\n" {
+				t.Fatalf("en.json changed: %q", got)
+			}
+			assertOnly(t, dir, "en.json")
+		})
+	}
+}
+
+func TestExportRefusesInvalidUnicodeKey(t *testing.T) {
+	project, _ := exportRoot(t, "en")
+	err := ExportAllTranslations(&project, KeyLangMap{"\xe9": {"en": {OneValue: "a"}}})
+	if err == nil || !strings.Contains(err.Error(), "en.json") {
+		t.Fatalf("err = %v, want one naming en.json", err)
 	}
 }

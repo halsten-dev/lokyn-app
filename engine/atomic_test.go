@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -44,47 +45,95 @@ func TestWriteFilesRestoresAfterFailedRename(t *testing.T) {
 	assertOnly(t, dir, "a", "c")
 }
 
+// A backup that cannot be put back is the last copy of the previous content.
 func TestWriteFilesReportsFailedRestore(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a"), "old a")
 	writeFile(t, filepath.Join(dir, "b"), "old b")
-	renamed := false
+	backups := func() []string {
+		found, err := filepath.Glob(filepath.Join(dir, ".lokyn-backup-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	renames := 0
 	failRename(t, func(string) bool {
+		if renames == 0 && len(backups()) != 2 {
+			t.Errorf("backups before the first rename: %q, want 2", backups())
+		}
+		renames++
 		// Only the first rename succeeds: neither b nor the restore of a does.
-		failed := renamed
-		renamed = true
-		return failed
+		return renames > 1
 	})
 
 	err := writeFiles([]fileContent{
 		{filepath.Join(dir, "a"), []byte("new a")},
 		{filepath.Join(dir, "b"), []byte("new b")},
 	})
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "a")+": could not restore") {
-		t.Fatalf("err = %v, want it to say that a was not restored", err)
+	kept := backups()
+	if len(kept) != 1 {
+		t.Fatalf("backups = %q, want the one of a", kept)
 	}
-	assertOnly(t, dir, "a", "b")
+	if got := readFile(t, kept[0]); got != "old a" {
+		t.Fatalf("backup = %q, want the previous content of a", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "a")+": could not restore") || !strings.Contains(err.Error(), kept[0]) {
+		t.Fatalf("err = %v, want it to name a and %s", err, kept[0])
+	}
+	assertOnly(t, dir, filepath.Base(kept[0]), "a", "b")
 }
 
 func TestWriteFilesPreparesEverythingFirst(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("cannot make a folder read-only")
+	}
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a"), "old a")
-	writeFile(t, filepath.Join(dir, "file"), "")
+	locked := filepath.Join(dir, "locked")
+	writeFile(t, filepath.Join(locked, "b"), "old b")
+	if err := os.Chmod(locked, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0755) })
 	failRename(t, func(string) bool {
-		t.Fatal("renamed although a file could not be prepared")
+		t.Error("renamed although a file could not be prepared")
 		return true
 	})
 
 	err := writeFiles([]fileContent{
 		{filepath.Join(dir, "a"), []byte("new a")},
-		// Its folder is a file, so it cannot be created.
-		{filepath.Join(dir, "file", "b"), []byte("new b")},
+		{filepath.Join(dir, "new", "c"), []byte("new c")},
+		{filepath.Join(locked, "b"), []byte("new b")},
 	})
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "file")) {
-		t.Fatalf("err = %v, want one naming the blocked file", err)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(locked, "b")) {
+		t.Fatalf("err = %v, want one naming b", err)
 	}
-	assertOnly(t, dir, "a", "file")
-	if _, err := os.ReadFile(filepath.Join(dir, "a")); err != nil {
+	if got := readFile(t, filepath.Join(dir, "a")); got != "old a" {
+		t.Fatalf("a = %q, want %q", got, "old a")
+	}
+	assertOnly(t, dir, "a", "locked")
+	assertOnly(t, locked, "b")
+}
+
+func TestWriteFilesRemovesTheFoldersItCreated(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "c"), "old c")
+	if err := os.Mkdir(filepath.Join(dir, "empty"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	failRename(t, func(target string) bool { return target == "c" })
+
+	err := writeFiles([]fileContent{
+		{filepath.Join(dir, "new", "deep", "a"), []byte("a")},
+		{filepath.Join(dir, "new", "other", "b"), []byte("b")},
+		{filepath.Join(dir, "empty", "d"), []byte("d")},
+		{filepath.Join(dir, "c"), []byte("new c")},
+	})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	// The folder that was already there stays.
+	assertOnly(t, dir, "c", "empty")
+	assertOnly(t, filepath.Join(dir, "empty"))
 }

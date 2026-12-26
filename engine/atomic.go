@@ -23,22 +23,33 @@ type stagedFile struct {
 	previous []byte
 	info     fs.FileInfo // Of the previous file; nil if there was none.
 	temp     string      // Empty once renamed, or if nothing changes.
+	backup   string      // Holds previous beside the target; empty if not needed.
 }
 
 // rename is replaced by tests, which cannot otherwise make a rename fail after
 // every file was prepared.
 var rename = os.Rename
 
-// writeFiles replaces the content of all the files or of none. Every file is
-// first written beside its target, so that a full disk or a missing permission
-// is found before anything is touched. A file that already holds its content is
-// left alone, and missing folders are created.
+// writeFiles replaces the content of all the files or of none. The new content
+// and a backup of the old one are first written beside every target, so that a
+// full disk or a missing permission is found before anything is touched, and
+// restoring is only a rename. A file that already holds its content is left
+// alone, and missing folders are created.
 func writeFiles(files []fileContent) (err error) {
 	staged := make([]*stagedFile, 0, len(files))
+	var created []string // Folders, the deepest first.
 	defer func() {
 		for _, file := range staged {
-			if file.temp != "" {
-				os.Remove(file.temp)
+			for _, name := range []string{file.temp, file.backup} {
+				if name != "" {
+					os.Remove(name)
+				}
+			}
+		}
+		if err != nil {
+			// Only removes what is empty.
+			for _, dir := range created {
+				os.Remove(dir)
 			}
 		}
 	}()
@@ -60,6 +71,12 @@ func writeFiles(files []fileContent) (err error) {
 	for _, file := range staged {
 		if file.unchanged() {
 			continue
+		}
+		dir := filepath.Dir(file.path)
+		// Before the folders created so far, which may hold these ones.
+		created = append(missingFolders(dir), created...)
+		if err := os.MkdirAll(dir, 0777); err != nil {
+			return writeError(file.path, err)
 		}
 		if err := file.prepare(); err != nil {
 			return writeError(file.path, err)
@@ -83,11 +100,20 @@ func writeError(path string, err error) error {
 	return fmt.Errorf("%s: %w; check the file and its folder, then try again", path, err)
 }
 
-// inspect creates the folder of a file and reads what it holds now.
-func inspect(f fileContent) (*stagedFile, error) {
-	if err := os.MkdirAll(filepath.Dir(f.path), 0777); err != nil {
-		return nil, err
+// missingFolders gives dir and its parents that do not exist, the deepest first.
+func missingFolders(dir string) []string {
+	var missing []string
+	for {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			return missing
+		}
+		missing = append(missing, dir)
+		dir = filepath.Dir(dir)
 	}
+}
+
+// inspect reads what a file holds now, without writing anything.
+func inspect(f fileContent) (*stagedFile, error) {
 	target, err := followLinks(f.path)
 	if err != nil {
 		return nil, err
@@ -151,22 +177,26 @@ func (s *stagedFile) unchanged() bool {
 	return s.info != nil && bytes.Equal(s.previous, s.content)
 }
 
-// prepare writes the new content to a temporary file with the permissions that
-// the target must have.
-func (s *stagedFile) prepare() error {
+// prepare writes the new content, and a backup of the previous one, to files
+// with the permissions that the target must have.
+func (s *stagedFile) prepare() (err error) {
 	mode := fs.FileMode(0644)
 	if s.info != nil {
 		mode = s.info.Mode().Perm()
 	}
-	temp, err := writeTemp(s.target, s.content, mode)
-	s.temp = temp
+	if s.temp, err = writeTemp(s.target, ".lokyn-tmp-*", s.content, mode); err != nil {
+		return err
+	}
+	if s.info != nil {
+		s.backup, err = writeTemp(s.target, ".lokyn-backup-*", s.previous, mode)
+	}
 	return err
 }
 
 // writeTemp writes a new file beside target and gives its name, which is empty
 // on error.
-func writeTemp(target string, content []byte, mode fs.FileMode) (name string, err error) {
-	file, err := os.CreateTemp(filepath.Dir(target), ".lokyn-tmp-*")
+func writeTemp(target, pattern string, content []byte, mode fs.FileMode) (name string, err error) {
+	file, err := os.CreateTemp(filepath.Dir(target), pattern)
 	if err != nil {
 		return "", err
 	}
@@ -202,7 +232,7 @@ func restore(replaced []*stagedFile) error {
 		}
 		done[file.target] = true
 		if err := file.restore(); err != nil {
-			failures = append(failures, fmt.Errorf("%s: could not restore the previous content: %w; check this file before going on", file.path, err))
+			failures = append(failures, fmt.Errorf("%s: could not restore the previous content: %w", file.path, err))
 		}
 	}
 	return errors.Join(failures...)
@@ -210,15 +240,16 @@ func restore(replaced []*stagedFile) error {
 
 func (s *stagedFile) restore() error {
 	if s.info == nil {
-		return os.Remove(s.target)
+		if err := os.Remove(s.target); err != nil {
+			return fmt.Errorf("%w; delete this file before going on", err)
+		}
+		return nil
 	}
-	temp, err := writeTemp(s.target, s.previous, s.info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	if err := rename(temp, s.target); err != nil {
-		os.Remove(temp)
-		return err
+	backup := s.backup
+	// Never removed from here on: if the rename fails, it is the only copy.
+	s.backup = ""
+	if err := rename(backup, s.target); err != nil {
+		return fmt.Errorf("%w; it is kept in %s: copy that file over this one before going on", err, backup)
 	}
 	return nil
 }

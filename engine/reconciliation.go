@@ -179,7 +179,7 @@ func ReconcileTranslations(project Project, vars DiscoveredVars, selected Discov
 		result[key] = make(map[Lang]Translation)
 		// Keep all imported languages/values; fill missing managed languages below.
 		for lang, translation := range existing[key] {
-			if translation.IsPlural != plural && (translation.OneValue != "" || translation.OtherValue != "") {
+			if translation.IsPlural != plural && translation.hasText() {
 				return nil, fmt.Errorf("key %q has an existing %s translation with a conflicting plural type", key, lang)
 			}
 			translation.Key, translation.Lang, translation.IsPlural = key, lang, plural

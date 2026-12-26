@@ -107,6 +107,9 @@ func TestReconcileValidation(t *testing.T) {
 		{"imported plural conflict", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
 			d["value"] = map[Lang]Translation{"en": {IsPlural: true, OneValue: "One", OtherValue: "Many"}}
 		}},
+		{"imported plural conflict in other forms", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
+			d["value"] = map[Lang]Translation{"en": {IsPlural: true, Extra: map[string]string{"few": "Few"}}}
+		}},
 		{"variable error", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) {
 			(*v)[0].Err = fmt.Errorf("conflict")
 		}},

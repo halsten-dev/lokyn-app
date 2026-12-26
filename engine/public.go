@@ -104,7 +104,12 @@ func ExportAllTranslations(project *Project, data KeyLangMap) error {
 
 	files := make([]fileContent, 0, len(project.ManagedLanguages))
 	for _, lang := range project.ManagedLanguages {
-		files = append(files, fileContent{translationFilePath(project, lang), translationFileContent(exportData[lang])})
+		file := translationFilePath(project, lang)
+		content, err := translationFileContent(exportData[lang])
+		if err != nil {
+			return fmt.Errorf("%s: %w; correct it and try again", file, err)
+		}
+		files = append(files, fileContent{file, content})
 	}
 
 	return writeFiles(files)

@@ -164,3 +164,53 @@ func TestImportTranslationFileNull(t *testing.T) {
 		t.Fatalf("data = %v, err = %v", data, err)
 	}
 }
+
+// Decoding would replace these with U+FFFD, and an export would then destroy the
+// text or merge two keys into one.
+func TestImportRefusesInvalidUnicode(t *testing.T) {
+	for name, test := range map[string]struct {
+		content, line, advice string
+	}{
+		"latin-1 value":          {"{\n\"a\":\"caf\xe9\"}", "line 2", "UTF-8"},
+		"latin-1 keys":           {"{\"\xe9\":\"1\",\"\xe8\":\"2\"}", "line 1", "UTF-8"},
+		"utf-16":                 {"\xff\xfe{\x00}\x00", "line 1", "UTF-8"},
+		"lone high surrogate":    {"{\n\n\"a\":\"x\\ud83d\"}", "line 3", `\ud83d`},
+		"lone low surrogate":     {`{"a":"\uDE00x"}`, "line 1", `\uDE00`},
+		"surrogate in a key":     {`{"\ud83d":"x"}`, "line 1", `\ud83d`},
+		"high then a character":  {`{"a":"\ud83d\u0041"}`, "line 1", `\ud83d`},
+		"high then another high": {`{"a":"\ud83d\ud83d\ude00"}`, "line 1", `\ud83d`},
+		"high after a backslash": {`{"a":"\\\ud83d"}`, "line 1", `\ud83d`},
+		"surrogate in a plural":  {`{"a":{"other":"\ud83d"}}`, "line 1", `\ud83d`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := importEnglish(t, []byte(test.content))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, part := range []string{"en.json", test.line, test.advice} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q does not name %s", err, part)
+				}
+			}
+		})
+	}
+}
+
+func TestImportKeepsValidUnicode(t *testing.T) {
+	for content, want := range map[string]string{
+		"{\"n\":\"\uFFFD\"}":   "\uFFFD",
+		`{"n":"\ufffd"}`:       "\uFFFD",
+		`{"n":"\ud83d\ude00"}`: "\U0001F600",
+		`{"n":"\uD83D\uDE00"}`: "\U0001F600",
+		`{"n":"\\ud83d"}`:      `\ud83d`,
+		`{"n":"\\\\ud83d"}`:    `\\ud83d`,
+	} {
+		data, err := importEnglish(t, []byte(content))
+		if err != nil {
+			t.Fatalf("%s: %v", content, err)
+		}
+		if got := data["n"]["en"].OneValue; got != want {
+			t.Fatalf("%s = %q, want %q", content, got, want)
+		}
+	}
+}

@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // pluralForms are the CLDR plural categories.
@@ -24,8 +26,8 @@ func translationFilePath(project *Project, lang Lang) string {
 // importTranslationFile reads the translation file of one language. It accepts
 // what the Lokyn library accepts, except the values that the library would read
 // as no text at all. A missing or blank file holds no translations.
-func importTranslationFile(exportDir string, lang Lang) (map[Key]Translation, error) {
-	file := path.Join(exportDir, fmt.Sprintf("%s.json", lang))
+func importTranslationFile(project *Project, lang Lang) (map[Key]Translation, error) {
+	file := translationFilePath(project, lang)
 
 	content, err := os.ReadFile(file)
 	if err != nil {
@@ -41,9 +43,18 @@ func importTranslationFile(exportDir string, lang Lang) (map[Key]Translation, er
 		return nil, nil
 	}
 
+	// The decoder replaces what is not Unicode with U+FFFD, which an export would
+	// then write over the text of the user.
+	if offset := invalidUTF8(content); offset >= 0 {
+		return nil, fmt.Errorf("%s: line %d: not valid UTF-8; save the file as UTF-8 and try again", file, lineAt(content, offset))
+	}
+
 	var entries map[string]any
 	if err := json.Unmarshal(content, &entries); err != nil {
 		return nil, jsonError(file, content, err)
+	}
+	if offset := loneSurrogate(content); offset >= 0 {
+		return nil, fmt.Errorf("%s: line %d: the escape %s is only half of a character; correct it and try again", file, lineAt(content, offset), content[offset:offset+6])
 	}
 
 	translations := make(map[Key]Translation, len(entries))
@@ -114,6 +125,56 @@ func (t *Translation) setForms(forms map[string]any) error {
 	return nil
 }
 
+// lineAt gives the line of the byte at offset.
+func lineAt(content []byte, offset int) int {
+	return 1 + bytes.Count(content[:offset], []byte("\n"))
+}
+
+// invalidUTF8 gives the position of the first byte that is not UTF-8, or -1.
+func invalidUTF8(content []byte) int {
+	for offset := 0; offset < len(content); {
+		// A U+FFFD written in the file has a size of three, unlike a bad byte.
+		r, size := utf8.DecodeRune(content[offset:])
+		if r == utf8.RuneError && size == 1 {
+			return offset
+		}
+		offset += size
+	}
+	return -1
+}
+
+// loneSurrogate gives the position of the first \u escape of half a surrogate
+// pair, or -1. The content must be valid JSON, where a backslash only starts an
+// escape inside a string.
+func loneSurrogate(content []byte) int {
+	// escaped gives the UTF-16 unit of the \u escape at offset.
+	escaped := func(offset int) (rune, bool) {
+		if offset+6 > len(content) || content[offset] != '\\' || content[offset+1] != 'u' {
+			return 0, false
+		}
+		unit, err := strconv.ParseUint(string(content[offset+2:offset+6]), 16, 16)
+		return rune(unit), err == nil
+	}
+
+	for offset := 0; offset < len(content); offset++ {
+		if content[offset] != '\\' {
+			continue
+		}
+		unit, ok := escaped(offset)
+		if !ok || !utf16.IsSurrogate(unit) {
+			// Skips the escaped character, which may be another backslash.
+			offset++
+			continue
+		}
+		low, ok := escaped(offset + 6)
+		if !ok || utf16.DecodeRune(unit, low) == utf8.RuneError {
+			return offset
+		}
+		offset += 11
+	}
+	return -1
+}
+
 // jsonError names the file and, when the decoder gives a position, the line.
 func jsonError(file string, content []byte, err error) error {
 	var offset int64
@@ -133,8 +194,7 @@ func jsonError(file string, content []byte, err error) error {
 
 	if offset > 0 {
 		// The offset is past the offending byte, which may itself be a newline.
-		line := 1 + bytes.Count(content[:offset-1], []byte("\n"))
-		file = fmt.Sprintf("%s: line %d", file, line)
+		file = fmt.Sprintf("%s: line %d", file, lineAt(content, int(offset-1)))
 	}
 
 	return fmt.Errorf("%s: %w; correct the file and try again", file, err)
@@ -146,7 +206,7 @@ func importAllTranslationFiles(project Project) (LangKeyMap, error) {
 	langKeyMap = make(LangKeyMap)
 
 	for _, lang := range project.ManagedLanguages {
-		translations, err := importTranslationFile(path.Join(project.LocationPath, project.ExportDir), lang)
+		translations, err := importTranslationFile(&project, lang)
 
 		if err != nil {
 			return nil, err
@@ -160,9 +220,55 @@ func importAllTranslationFiles(project Project) (LangKeyMap, error) {
 
 }
 
+// hasText reports that at least one form of the entry has text.
+func (t Translation) hasText() bool {
+	return t.OneValue != "" || t.OtherValue != "" || t.hasExtraText()
+}
+
+func (t Translation) hasExtraText() bool {
+	for _, text := range t.Extra {
+		if text != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkWritable reports why an entry cannot be written without losing text.
+func checkWritable(key Key, t Translation) error {
+	texts := append(slices.Collect(maps.Values(t.Extra)), string(key), t.OneValue, t.OtherValue)
+	if slices.ContainsFunc(texts, func(text string) bool { return !utf8.ValidString(text) }) {
+		return errors.New("the text is not valid Unicode")
+	}
+
+	if !t.IsPlural {
+		if t.OtherValue != "" || t.hasExtraText() {
+			return errors.New("a singular entry also has plural forms, which would be lost")
+		}
+		return nil
+	}
+
+	// The forms that OneValue and OtherValue are written as.
+	written := map[string]bool{"one": t.OneValue != "", "other": t.OneValue != "" || t.OtherValue != ""}
+	for _, name := range slices.Sorted(maps.Keys(t.Extra)) {
+		form := strings.ToLower(name)
+		if !slices.Contains(pluralForms, form) {
+			if t.Extra[name] != "" {
+				return fmt.Errorf("%q is not a plural form, so its text would be lost", name)
+			}
+			continue
+		}
+		if written[form] {
+			return fmt.Errorf("the plural form %q is given twice", form)
+		}
+		written[form] = true
+	}
+	return nil
+}
+
 // translationFileContent gives the bytes of a translation file, in the format of
 // LokynCLI so that an export makes no unrelated diff.
-func translationFileContent(translations map[Key]Translation) []byte {
+func translationFileContent(translations map[Key]Translation) ([]byte, error) {
 	var content bytes.Buffer
 	separator := ""
 
@@ -171,16 +277,17 @@ func translationFileContent(translations map[Key]Translation) []byte {
 	// Sorted keys keep exports stable.
 	for _, key := range slices.Sorted(maps.Keys(translations)) {
 		t := translations[key]
-		value := ""
-		if t.IsPlural {
-			value = pluralContent(t)
-		} else if t.OneValue != "" {
-			value = jsonString(t.OneValue)
+		if err := checkWritable(key, t); err != nil {
+			return nil, fmt.Errorf("key %q: %w", key, err)
 		}
-		if value == "" {
+		if !t.hasText() {
 			continue
 		}
 
+		value := jsonString(t.OneValue)
+		if t.IsPlural {
+			value = pluralContent(t)
+		}
 		fmt.Fprintf(&content, "%s\n\t%s: %s", separator, jsonString(string(key)), value)
 		separator = ","
 	}
@@ -190,14 +297,13 @@ func translationFileContent(translations map[Key]Translation) []byte {
 	}
 	content.WriteString("}\n")
 
-	return content.Bytes()
+	return content.Bytes(), nil
 }
 
-// pluralContent gives the object of a plural entry, or nothing if no form has
-// text. LokynCLI always writes "Other" beside "One", even empty.
+// pluralContent gives the object of a plural entry. LokynCLI always writes
+// "Other" beside "One", even empty.
 func pluralContent(t Translation) string {
 	var members []string
-	hasText := t.OneValue != "" || t.OtherValue != ""
 	add := func(name, text string) {
 		members = append(members, fmt.Sprintf("\n\t\t%s: %s", jsonString(name), jsonString(text)))
 	}
@@ -205,7 +311,7 @@ func pluralContent(t Translation) string {
 	if t.OneValue != "" {
 		add("One", t.OneValue)
 	}
-	if hasText {
+	if t.OneValue != "" || t.OtherValue != "" {
 		add("Other", t.OtherValue)
 	}
 	// In the order of the plural categories, under the names of the file.
@@ -214,14 +320,10 @@ func pluralContent(t Translation) string {
 		for _, name := range names {
 			if strings.ToLower(name) == form {
 				add(name, t.Extra[name])
-				hasText = hasText || t.Extra[name] != ""
 			}
 		}
 	}
 
-	if !hasText {
-		return ""
-	}
 	return "{" + strings.Join(members, ",") + "\n\t}"
 }
 
