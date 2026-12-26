@@ -128,13 +128,10 @@ func TestRelativeLocationPath(t *testing.T) {
 	for _, saved := range []string{"", "."} {
 		t.Run(saved, func(t *testing.T) {
 			root := t.TempDir()
-			project := ProjectNew(root, "translations", []string{"en"})
-			project.LocationPath = saved
+			project := newTestProject(t, root, "translations", "en")
+			project.storedLocation = &saved
 			configPath := filepath.Join(root, PROJECT_DIR_NAME, PROJECT_FILE_NAME)
-			if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
-				t.Fatal(err)
-			}
-			if err := projectSave(&project, configPath); err != nil {
+			if err := ProjectSave(&project); err != nil {
 				t.Fatal(err)
 			}
 			before, err := os.ReadFile(configPath)
@@ -142,7 +139,7 @@ func TestRelativeLocationPath(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			discovered, err := DiscoverProject(root)
+			discovered, err := OpenProject(root)
 			if err != nil {
 				t.Fatal(err)
 			}

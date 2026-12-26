@@ -1,6 +1,9 @@
 package engine
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,17 +15,14 @@ func TestDiscoverProjectUsesSelectedDirectory(t *testing.T) {
 	for _, savedRoot := range []string{oldRoot, filepath.Join(oldRoot, "missing")} {
 		t.Run(savedRoot, func(t *testing.T) {
 			root := t.TempDir()
-			original := ProjectNew(root, "translations", []string{"en", "fr"})
+			original := newTestProject(t, root, "translations", "en", "fr")
+			original.storedLocation = &savedRoot
 			if err := ProjectSave(&original); err != nil {
 				t.Fatal(err)
 			}
-			original.LocationPath = savedRoot
-			configPath := filepath.Join(root, PROJECT_DIR_NAME, PROJECT_FILE_NAME)
-			if err := projectSave(&original, configPath); err != nil {
-				t.Fatal(err)
-			}
+			before := readProjectFile(t, root)
 
-			project, err := DiscoverProject(root)
+			project, err := OpenProject(root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -32,13 +32,8 @@ func TestDiscoverProjectUsesSelectedDirectory(t *testing.T) {
 			if project.ExportDir != original.ExportDir || !reflect.DeepEqual(project.ManagedLanguages, original.ManagedLanguages) {
 				t.Fatalf("project settings changed: %+v", project)
 			}
-
-			var saved Project
-			if err := projectLoad(&saved, configPath); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(saved, project) {
-				t.Fatalf("saved project = %+v, want %+v", saved, project)
+			if after := readProjectFile(t, root); !bytes.Equal(after, before) {
+				t.Fatalf("opening rewrote the project file:\n%s\nwant:\n%s", after, before)
 			}
 		})
 	}
@@ -48,7 +43,9 @@ func TestDiscoverMovedProjectFromCurrentDirectory(t *testing.T) {
 	parent := t.TempDir()
 	oldRoot := filepath.Join(parent, "old")
 	newRoot := filepath.Join(parent, "moved")
-	project := ProjectNew(oldRoot, "translations", []string{"en"})
+	project := newTestProject(t, oldRoot, "translations", "en")
+	// A CLI project file stores the absolute folder it was created in.
+	project.storedLocation = &oldRoot
 	if err := ProjectSave(&project); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +64,7 @@ func TestDiscoverMovedProjectFromCurrentDirectory(t *testing.T) {
 	}
 	t.Chdir(newRoot)
 
-	project, err := DiscoverProject(".")
+	project, err := OpenProject(".")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +85,146 @@ func TestDiscoverMovedProjectFromCurrentDirectory(t *testing.T) {
 	if got := data["Hello"]["en"].OneValue; got != "Hello there" {
 		t.Fatalf("imported translation = %q, want %q", got, "Hello there")
 	}
-	// Export using the persisted project, not just the in-memory correction.
-	if err := projectLoad(&project, filepath.Join(newRoot, PROJECT_DIR_NAME, PROJECT_FILE_NAME)); err != nil {
-		t.Fatal(err)
-	}
 	if err := ExportAllTranslations(&project, data); err != nil {
 		t.Fatalf("export from moved project: %v", err)
 	}
+	if _, err := os.Stat(oldRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("something was written to the old folder: %v", err)
+	}
+}
+
+func TestOpenProjectDoesNotWrite(t *testing.T) {
+	root := t.TempDir()
+	stored := filepath.Join(t.TempDir(), "another-checkout")
+	content := []byte(`{"LocationPath":` + quote(t, stored) + `,"ExportDir":"translations","ManagedLanguages":["en"]}`)
+	writeProjectFile(t, root, content)
+
+	project, err := OpenProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project.LocationPath != root {
+		t.Fatalf("LocationPath = %q, want %q", project.LocationPath, root)
+	}
+	if after := readProjectFile(t, root); !bytes.Equal(after, content) {
+		t.Fatalf("opening rewrote the project file: %s", after)
+	}
+
+	if err := ProjectSave(&project); err != nil {
+		t.Fatal(err)
+	}
+	var saved Project
+	if err := json.Unmarshal(readProjectFile(t, root), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.LocationPath != stored {
+		t.Fatalf("stored LocationPath = %q, want %q", saved.LocationPath, stored)
+	}
+}
+
+func TestOpenProjectWithoutProject(t *testing.T) {
+	empty := t.TempDir()
+	withoutFile := t.TempDir()
+	if err := os.Mkdir(filepath.Join(withoutFile, PROJECT_DIR_NAME), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, root := range map[string]string{"no .lokyn": empty, "no project file": withoutFile} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := OpenProject(root); !errors.Is(err, ErrNoProject) {
+				t.Fatalf("err = %v, want ErrNoProject", err)
+			}
+		})
+	}
+	// A folder that is not there must not be offered a new project.
+	if _, err := OpenProject(filepath.Join(empty, "missing")); err == nil || errors.Is(err, ErrNoProject) {
+		t.Fatalf("missing folder: err = %v", err)
+	}
+}
+
+func TestProjectNewIsRelative(t *testing.T) {
+	root := t.TempDir()
+	project := newTestProject(t, root, "translations", "en")
+	if project.LocationPath != root {
+		t.Fatalf("LocationPath = %q, want %q", project.LocationPath, root)
+	}
+	if err := ProjectSave(&project); err != nil {
+		t.Fatal(err)
+	}
+	if content := readProjectFile(t, root); !bytes.Contains(content, []byte(`"LocationPath":"."`)) {
+		t.Fatalf("project file is not relative: %s", content)
+	}
+}
+
+func TestProjectNewValidates(t *testing.T) {
+	root := t.TempDir()
+	en := []string{"en"}
+	for name, tc := range map[string]struct {
+		export    string
+		languages []string
+	}{
+		"empty export path":         {"", en},
+		"blank export path":         {"  ", en},
+		"absolute export path":      {filepath.Join(root, "translations"), en},
+		"export outside project":    {"../x", en},
+		"no languages":              {"translations", nil},
+		"duplicate languages":       {"translations", []string{"en", " en"}},
+		"duplicates differing case": {"translations", []string{"en", "EN"}},
+		"empty language":            {"translations", []string{"en", " "}},
+		"path as language":          {"translations", []string{"../x"}},
+		"one letter":                {"translations", []string{"e"}},
+		"trailing separator":        {"translations", []string{"en-"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ProjectNew(root, tc.export, tc.languages); err == nil {
+				t.Fatalf("ProjectNew(%q, %q) succeeded", tc.export, tc.languages)
+			}
+		})
+	}
+
+	project, err := ProjectNew(root, "translations", []string{" en ", "fr-CA", "zh_Hans", "gsw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Lang{"en", "fr-CA", "zh_Hans", "gsw"}
+	if !reflect.DeepEqual(project.ManagedLanguages, want) {
+		t.Fatalf("languages = %q, want %q", project.ManagedLanguages, want)
+	}
+}
+
+func newTestProject(t *testing.T, root, export string, languages ...string) Project {
+	t.Helper()
+	project, err := ProjectNew(root, export, languages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
+func quote(t *testing.T, value string) string {
+	t.Helper()
+	content, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
+func writeProjectFile(t *testing.T, root string, content []byte) {
+	t.Helper()
+	dir := filepath.Join(root, PROJECT_DIR_NAME)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, PROJECT_FILE_NAME), content, 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readProjectFile(t *testing.T, root string) []byte {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(root, PROJECT_DIR_NAME, PROJECT_FILE_NAME))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
 }

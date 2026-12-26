@@ -60,7 +60,7 @@ var b = lokyn.P("Same", 2)
 }
 
 func TestReconcileVariablesPreservesTranslationsAndFillsLanguages(t *testing.T) {
-	project := ProjectNew(t.TempDir(), ".", []string{"en", "fr"})
+	project := newTestProject(t, t.TempDir(), ".", "en", "fr")
 	vars := DiscoveredVars{{Var: "status-id", Expression: "status", File: "main.go", Scope: "render"}, {Var: "items-id", Expression: "items", IsPlural: true}}
 	if err := project.LinkVariable("status-id", Keys{"pending", "approved"}); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestReconcileValidation(t *testing.T) {
 		{"no languages", func(p *Project, v *DiscoveredVars, k *DiscoveredKeys, d KeyLangMap) { p.ManagedLanguages = nil }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			project := ProjectNew(t.TempDir(), ".", []string{"en"})
+			project := newTestProject(t, t.TempDir(), ".", "en")
 			project.LinkVariable("id", Keys{"value"})
 			vars := DiscoveredVars{{Var: "id", Expression: "key"}}
 			var selected DiscoveredKeys
@@ -127,7 +127,7 @@ func TestReconcileValidation(t *testing.T) {
 }
 
 func TestIgnoreResetAndSharedLinkedKeys(t *testing.T) {
-	project := ProjectNew(t.TempDir(), ".", []string{"en"})
+	project := newTestProject(t, t.TempDir(), ".", "en")
 	vars := DiscoveredVars{{Var: "a", Expression: "a"}, {Var: "b", Expression: "b"}}
 	project.LinkVariable("a", Keys{"shared"})
 	project.LinkVariable("b", Keys{"shared"})
@@ -154,13 +154,13 @@ func TestIgnoreResetAndSharedLinkedKeys(t *testing.T) {
 
 func TestVariableMappingsPersistAndLegacyProjectsLoad(t *testing.T) {
 	root := t.TempDir()
-	project := ProjectNew(root, ".", []string{"en"})
+	project := newTestProject(t, root, ".", "en")
 	project.LinkVariable("id", Keys{"one", "two"})
 	project.IgnoreVariable("ignored")
 	if err := ProjectSave(&project); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := DiscoverProject(root)
+	loaded, err := OpenProject(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestVariableMappingsPersistAndLegacyProjectsLoad(t *testing.T) {
 
 func TestProjectSaveFailureCleansTemporaryFile(t *testing.T) {
 	root := t.TempDir()
-	project := ProjectNew(root, ".", []string{"en"})
+	project := newTestProject(t, root, ".", "en")
 	// A directory cannot be replaced by the temporary project file.
 	target := filepath.Join(root, "existing")
 	if err := os.Mkdir(target, 0755); err != nil {

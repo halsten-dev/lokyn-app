@@ -14,26 +14,20 @@ import (
 
 // This file only contains the public API of the engine package.
 
-// DiscoverProject is the function that allows to explore the current project root,
-// find the .lokyn folder and load the project using the selected root.
-func DiscoverProject(directory string) (Project, error) {
+// OpenProject loads the project of the given folder without writing anything.
+// The opened folder always wins over the location stored in the project file,
+// which is kept as it is so a committed file does not change between checkouts.
+func OpenProject(dir string) (Project, error) {
 	var project Project
-	root, err := filepath.Abs(directory)
+	root, err := filepath.Abs(dir)
 	if err != nil {
 		return project, err
 	}
 	if err := discoverProject(&project, root); err != nil {
-		return project, err
+		return Project{}, err
 	}
-	if filepath.Clean(project.LocationPath) == "." {
-		stored := project.LocationPath
-		project.LocationPath, project.storedLocation = root, &stored
-	} else if project.LocationPath != root {
-		project.LocationPath = root
-		if err := ProjectSave(&project); err != nil {
-			return project, fmt.Errorf("update project location: %w", err)
-		}
-	}
+	stored := project.LocationPath
+	project.LocationPath, project.storedLocation = root, &stored
 	return project, nil
 }
 
@@ -48,22 +42,32 @@ func DiscoverKeys(path string) (DiscoveredKeys, DiscoveredVars, error) {
 	return keys, vars, err
 }
 
-// ProjectNew creates a new project and returns it
-func ProjectNew(path, exportPath string, languages []string) Project {
-	langs := make([]Lang, len(languages))
-
-	project := Project{}
-
-	for i, l := range languages {
-		langs[i] = Lang(l)
+// ProjectNew creates a project for the folder path and returns it. exportPath is
+// relative to that folder, and the first language is the main one.
+func ProjectNew(path, exportPath string, languages []string) (Project, error) {
+	root, err := filepath.Abs(path)
+	if err != nil {
+		return Project{}, err
+	}
+	export, err := validExportDir(exportPath)
+	if err != nil {
+		return Project{}, err
+	}
+	langs, err := validLanguages(languages)
+	if err != nil {
+		return Project{}, err
 	}
 
-	project.LocationPath = path
-	project.ExportDir = exportPath
-	project.ManagedLanguages = langs
+	stored := "."
+	project := Project{
+		LocationPath:     root,
+		ExportDir:        export,
+		ManagedLanguages: langs,
+		storedLocation:   &stored,
+	}
 	project.InitVariableLinks()
 
-	return project
+	return project, nil
 }
 
 func ProjectSave(project *Project) error {

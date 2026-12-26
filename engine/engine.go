@@ -101,9 +101,9 @@ type Project struct {
 	// Ignoring must be explicit; an empty link list is unresolved.
 	VarsIgnored map[Var]bool
 
-	// storedLocation is a relative LocationPath ("" or ".") as read from disk.
-	// It is written back instead of the resolved path so a committed project
-	// file stays valid in every checkout.
+	// storedLocation is the LocationPath of the project file, which in memory is
+	// replaced by the absolute opened folder. It is written back so that a
+	// committed project file does not change from one checkout to another.
 	storedLocation *string
 }
 
