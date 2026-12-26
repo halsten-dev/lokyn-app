@@ -32,15 +32,21 @@ type Workspace struct {
 	options Options
 
 	// scanning is held during a scan and taken before mu, so that scans neither
-	// overlap nor apply out of order. It guards scan.
+	// overlap nor apply out of order. It guards scan and source.
 	scanning sync.Mutex
 	scan     func() (engine.ScanResult, error)
+	source   func(file string) ([]byte, bool) // The code that the last scan used.
 
 	mu sync.Mutex // Guards what follows. Never held while calling listeners.
 	// project has no link decisions: they are in the state, to be undoable.
 	project engine.Project
 	onDisk  map[engine.Key]bool // The keys of the translation files.
 	found   *engine.ScanResult  // Replaced, never changed.
+	// sources holds the code that found describes, for the files with expressions.
+	sources map[string][]byte
+	// seen holds every expression of the scans so far, as it was last found. For one
+	// that is gone, the project file tells neither its type nor its blocks.
+	seen map[engine.Var]engine.DiscoveredVar
 	history
 	used      *usages // Use usages().
 	index     *index  // Use keyIndex(). To be cleared when onDisk or project changes.
@@ -88,9 +94,12 @@ func load(project engine.Project, o Options) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	scanner := engine.NewScanner(project.LocationPath)
 	w := &Workspace{
 		options: o,
-		scan:    engine.NewScanner(project.LocationPath).Scan,
+		scan:    scanner.Scan,
+		source:  scanner.Source,
+		seen:    make(map[engine.Var]engine.DiscoveredVar),
 		onDisk:  make(map[engine.Key]bool, len(translations)),
 	}
 	for key := range translations {
@@ -182,6 +191,16 @@ func (w *Workspace) rescan() error {
 	w.scanning.Lock()
 	defer w.scanning.Unlock()
 	result, err := w.scan()
+	sources := make(map[string][]byte)
+	if err == nil {
+		for _, v := range result.Vars {
+			for _, use := range v.Uses {
+				if content, ok := w.source(use.File); ok {
+					sources[use.File] = content
+				}
+			}
+		}
+	}
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -194,7 +213,10 @@ func (w *Workspace) rescan() error {
 		}
 		return fmt.Errorf("scanning %s: %w; check the folder and scan again", w.project.LocationPath, err)
 	}
-	w.found = &result
+	w.found, w.sources = &result, sources
+	for _, v := range result.Vars {
+		w.seen[v.Var] = v
+	}
 	if len(result.Broken) == 0 {
 		w.dropStaleFingerprints(result.Vars)
 	}

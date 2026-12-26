@@ -17,6 +17,10 @@ var (
 	ErrNotUnused  = errors.New("the key is not unused")
 	ErrUnknownKey = errors.New("the key does not exist")
 
+	ErrUnknownExpression = errors.New("the expression is not in the code")
+	ErrKeyType           = errors.New("the key has the other type")
+	ErrNotInactive       = errors.New("the link is not inactive")
+
 	ErrNothingToRedo = errors.New("there is nothing to redo")
 )
 

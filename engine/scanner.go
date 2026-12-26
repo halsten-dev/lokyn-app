@@ -142,6 +142,14 @@ func (s *Scanner) Scan() (ScanResult, error) {
 	return result, nil
 }
 
+// Source returns the code of a file, relative to the root and slash-separated, that
+// the last successful Scan took its results from. It must not be changed, but stays
+// valid after later scans.
+func (s *Scanner) Source(file string) ([]byte, bool) {
+	content, ok := s.good[file]
+	return content, ok
+}
+
 func sortUses(uses []Location) {
 	slices.SortFunc(uses, func(a, b Location) int {
 		return cmp.Or(strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))

@@ -68,6 +68,7 @@ type usages struct {
 	found     *engine.ScanResult
 	links     *links
 	keys      map[engine.Key]*usage
+	statuses  map[engine.Var]engine.VariableStatus
 	undecided int // Expressions that are unresolved or to review.
 }
 
@@ -80,9 +81,9 @@ func (w *Workspace) usages() *usages {
 		u.add(key.Key, key.IsPlural, key.Err != nil, key.Uses)
 	}
 	// Not Project.ActiveLinks: it gives neither the uses nor the undecided ones.
-	statuses := w.projectWithLinks().Statuses(w.found.Vars)
+	u.statuses = w.projectWithLinks().Statuses(w.found.Vars)
 	for _, v := range w.found.Vars {
-		status := statuses[v.Var]
+		status := u.statuses[v.Var]
 		if status == engine.VariableUnresolved || status == engine.VariableReview {
 			u.undecided++
 		}
@@ -302,11 +303,15 @@ func (w *Workspace) Key(k engine.Key) (KeyDetail, bool) {
 	}
 	if used := w.usages().keys[k]; used != nil {
 		for _, use := range used.uses {
-			use.Context, use.Origin = slices.Clone(use.Context), slices.Clone(use.Origin)
-			d.Uses = append(d.Uses, use)
+			d.Uses = append(d.Uses, cloneLocation(use))
 		}
 	}
 	return d, true
+}
+
+func cloneLocation(l engine.Location) engine.Location {
+	l.Context, l.Origin = slices.Clone(l.Context), slices.Clone(l.Origin)
+	return l
 }
 
 // Counts returns how many keys each filter has.

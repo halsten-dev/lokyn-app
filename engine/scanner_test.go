@@ -92,12 +92,24 @@ func TestScanKeepsLastGoodSource(t *testing.T) {
 	requireKeys(t, result, "Hello")
 	requireBroken(t, result)
 
+	requireSource := func(want string) {
+		t.Helper()
+		if got, ok := s.Source("a.go"); !ok || string(got) != want {
+			t.Fatalf("source = %q, %v, want %q", got, ok, want)
+		}
+	}
+	requireSource(good)
+	if _, ok := s.Source("missing.go"); ok {
+		t.Fatal("found the source of a missing file")
+	}
+
 	// Twice: using the last good version must not replace or forget it.
 	for range 2 {
 		writeSource(t, root, "a.go", "package example\nfunc {")
 		result = scan(t, s)
 		requireKeys(t, result, "Hello")
 		requireBroken(t, result, "a.go")
+		requireSource(good)
 	}
 
 	writeSource(t, root, "a.go", strings.Replace(good, "Hello", "Repaired", 1))
