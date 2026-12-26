@@ -57,6 +57,12 @@ func New(key string) *Client {
 	if strings.HasSuffix(key, ":fx") {
 		base = "https://api-free.deepl.com"
 	}
+	return NewAt(base, key)
+}
+
+// NewAt is New for a server at another address, such as one of a test.
+func NewAt(base, key string) *Client {
+	key = strings.TrimSpace(key)
 	return &Client{key: &key, base: base, http: &http.Client{
 		Timeout: timeout,
 		// The API has no redirects, and another host must not get the key.
