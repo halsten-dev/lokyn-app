@@ -98,7 +98,11 @@ func writeFilesIf(files []fileContent, check func() error) (err error) {
 			continue
 		}
 		if err := rename(file.temp, file.target); err != nil {
-			return errors.Join(writeError(file.path, err), restore(staged[:i]))
+			err = writeError(file.path, err)
+			if kept := restore(staged[:i]); len(kept) > 0 {
+				return &RollbackError{err, kept}
+			}
+			return err
 		}
 		file.temp = ""
 	}
@@ -231,35 +235,66 @@ func writeTemp(target, pattern string, content []byte, mode fs.FileMode) (name s
 	return file.Name(), file.Close()
 }
 
-// restore puts back the files that were already replaced, and reports those that
-// could not be.
-func restore(replaced []*stagedFile) error {
-	var failures []error
+// RollbackError reports that writing the files failed and that some could not be put back
+// either, so that they are a mix of old and new ones.
+type RollbackError struct {
+	Cause error // Why the files were not written.
+	Files []NotRestored
+}
+
+// NotRestored is a file that still has its new content.
+type NotRestored struct {
+	Path string
+	// Backup is the file with the previous content, to be copied over Path. It is empty if
+	// Path did not exist before and is to be deleted.
+	Backup string
+	Err    error
+}
+
+func (e *RollbackError) Error() string {
+	text := e.Cause.Error()
+	for _, f := range e.Files {
+		text += fmt.Sprintf("\n%s: could not restore the previous content: %v; ", f.Path, f.Err)
+		if f.Backup == "" {
+			text += "delete this file before going on"
+		} else {
+			text += fmt.Sprintf("it is kept in %s: copy that file over this one before going on", f.Backup)
+		}
+	}
+	return text
+}
+
+func (e *RollbackError) Unwrap() []error {
+	all := []error{e.Cause}
+	for _, f := range e.Files {
+		all = append(all, f.Err)
+	}
+	return all
+}
+
+// restore puts back the files that were already replaced, and returns those that could
+// not be.
+func restore(replaced []*stagedFile) (failures []NotRestored) {
 	done := make(map[string]bool, len(replaced))
 	for _, file := range replaced {
 		if file.unchanged() || done[file.target] {
 			continue
 		}
 		done[file.target] = true
-		if err := file.restore(); err != nil {
-			failures = append(failures, fmt.Errorf("%s: could not restore the previous content: %w", file.path, err))
+		if backup, err := file.restore(); err != nil {
+			failures = append(failures, NotRestored{file.path, backup, err})
 		}
 	}
-	return errors.Join(failures...)
+	return failures
 }
 
-func (s *stagedFile) restore() error {
+// restore returns the name of the backup, if there is one, for when it fails.
+func (s *stagedFile) restore() (backup string, err error) {
 	if s.info == nil {
-		if err := os.Remove(s.target); err != nil {
-			return fmt.Errorf("%w; delete this file before going on", err)
-		}
-		return nil
+		return "", os.Remove(s.target)
 	}
-	backup := s.backup
+	backup = s.backup
 	// Never removed from here on: if the rename fails, it is the only copy.
 	s.backup = ""
-	if err := rename(backup, s.target); err != nil {
-		return fmt.Errorf("%w; it is kept in %s: copy that file over this one before going on", err, backup)
-	}
-	return nil
+	return backup, rename(backup, s.target)
 }

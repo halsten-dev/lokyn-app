@@ -112,6 +112,34 @@ func (m *model) check() {
 	}
 }
 
+// restore restores a draft. Texts that came along are named if a file has others by now.
+func (m *model) restore() {
+	m.t.Helper()
+	err := m.w.RestoreDraft()
+	if err != nil {
+		requireError(m.t, err, ErrDraftIncomplete)
+	}
+	named := map[cell]string{}
+	for _, l := range m.w.LeftOut() {
+		for _, t := range l.Texts {
+			named[cell{string(t.Lang), string(l.Key)}] = t.OneValue
+		}
+	}
+	for _, lang := range m.langs {
+		if m.present[lang] || m.disk(lang) == "" {
+			continue
+		}
+		found := map[string]string{}
+		_ = json.Unmarshal([]byte(m.disk(lang)), &found)
+		for _, key := range modelKeys {
+			c := cell{lang, key}
+			if was := m.base[c]; was != "" && m.view[c] == was && found[key] != was && named[c] != was {
+				m.failf("%v had %q, which nothing tells", c, was)
+			}
+		}
+	}
+}
+
 func (m *model) step() {
 	pick := func(from ...string) string { return from[m.rand.IntN(len(from))] }
 	log := func(format string, args ...any) { m.log = append(m.log, fmt.Sprintf(format, args...)) }
@@ -198,7 +226,7 @@ func (m *model) step() {
 		flush(m.t, m.w)
 		m.w = openDraft(m.t, m.root, filepath.Dir(m.w.draft.path))
 		if _, ok := m.w.Draft(); ok {
-			must(m.t, m.w.RestoreDraft())
+			m.restore()
 		}
 		for _, lang := range m.langs {
 			m.load(lang, !m.present[lang])

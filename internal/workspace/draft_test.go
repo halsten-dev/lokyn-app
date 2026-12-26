@@ -264,8 +264,10 @@ func TestDraftsThatCannotBeUsed(t *testing.T) {
 	}
 	for _, corrupt := range []string{"{", "", "[]", "{}", `{"Version": 1, "Keys": 3}`} {
 		put(corrupt)
-		kept, err := os.ReadFile(strings.TrimSuffix(path, ".json") + ".corrupt")
+		aside := strings.TrimSuffix(path, ".json") + ".corrupt"
+		kept, err := os.ReadFile(aside)
 		must(t, err)
+		must(t, os.Remove(aside))
 		if string(kept) != corrupt {
 			t.Errorf("kept %q, want %q", kept, corrupt)
 		}

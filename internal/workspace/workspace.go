@@ -115,6 +115,9 @@ func Create(dir, exportDir string, langs []string, o Options) (*Workspace, error
 	return w, nil
 }
 
+// ErrNoLanguage refuses what needs a main language, in a project without any.
+var ErrNoLanguage = errors.New("the project has no language; add one in the project settings")
+
 func load(files engine.ProjectFiles, o Options) (*Workspace, error) {
 	scanner := engine.NewScanner(files.Project.LocationPath)
 	w := &Workspace{

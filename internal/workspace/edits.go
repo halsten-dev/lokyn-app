@@ -74,7 +74,7 @@ func (w *Workspace) SetText(k engine.Key, l engine.Lang, f Form, text string) er
 
 func (w *Workspace) mainLanguage() (engine.Lang, error) {
 	if len(w.project.ManagedLanguages) == 0 {
-		return "", errors.New("the project has no language; add one in the project settings")
+		return "", ErrNoLanguage
 	}
 	return w.project.ManagedLanguages[0], nil
 }

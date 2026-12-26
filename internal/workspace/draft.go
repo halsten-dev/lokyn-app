@@ -28,6 +28,9 @@ var (
 	// ErrDraftIncomplete names the parts of a draft that could not be restored.
 	ErrDraftIncomplete = errors.New("a part of the draft does not fit the project any more")
 
+	// ErrDraftOutdated refuses to restore a draft over other files than the user has seen.
+	ErrDraftOutdated = errors.New("the project's files have changed since the draft was shown")
+
 	errNoDraftDir = errors.New("there is no folder for recovery drafts; export the edits first")
 )
 
@@ -57,6 +60,19 @@ type draftFile struct {
 type DraftInfo struct {
 	SavedAt      time.Time
 	FilesChanged bool // The project's files are not those that the edits were made on.
+	// Languages holds those that the draft has texts in, but that the project does not manage
+	// any more. The draft cannot be restored before they are added.
+	Languages []engine.Lang
+
+	Files string // Identifies what the project's files hold.
+}
+
+// DraftLanguagesError refuses to restore a draft for DraftInfo.Languages.
+type DraftLanguagesError struct{ Languages []engine.Lang }
+
+func (e *DraftLanguagesError) Error() string {
+	return fmt.Sprintf("the draft has texts in %q, which the project does not manage any more; "+
+		"add these languages in the project settings first, or discard the draft", e.Languages)
 }
 
 // draftKeeper keeps the draft up to date with the edits.
@@ -156,12 +172,30 @@ func (d *draftKeeper) look() (pending *draftFile, blocked bool, problem error) {
 // setAside keeps a corrupt draft, from which some text can perhaps still be read, but
 // makes way for the next one. If it cannot, blocked is true.
 func (d *draftKeeper) setAside(reason error) (blocked bool, problem error) {
-	kept := strings.TrimSuffix(d.path, ".json") + ".corrupt"
-	if err := os.Rename(d.path, kept); err != nil {
+	kept, err := d.unusedName()
+	if err == nil {
+		err = os.Rename(d.path, kept)
+	}
+	if err != nil {
 		return true, fmt.Errorf("recovery draft %s is corrupt (%w) and cannot be moved: %w; move it away to have unexported edits saved for recovery",
 			d.path, reason, err)
 	}
 	return false, fmt.Errorf("recovery draft is corrupt and cannot be restored: %w; it is kept in %s", reason, kept)
+}
+
+// unusedName returns the name to keep a draft under that is set aside. It never is one of a
+// file that is there, which can be the only copy of something.
+func (d *draftKeeper) unusedName() (string, error) {
+	base := strings.TrimSuffix(d.path, ".json") + ".corrupt"
+	name := base
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+			return name, nil
+		} else if err != nil {
+			return "", err
+		}
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
 }
 
 // DraftBlocked reports whether no edit is protected because of a file that is there in place
@@ -219,15 +253,9 @@ func (w *Workspace) SetDraftAside() (kept string, err error) {
 		if !w.DraftBlocked() {
 			return "", nil
 		}
-		base := strings.TrimSuffix(d.path, ".json") + ".corrupt"
-		kept := base
-		for i := 2; ; i++ {
-			if _, err := os.Lstat(kept); errors.Is(err, fs.ErrNotExist) {
-				break
-			} else if err != nil {
-				return "", fmt.Errorf("recovery draft: %w; check the folder and try again", err)
-			}
-			kept = fmt.Sprintf("%s-%d", base, i)
+		kept, err := d.unusedName()
+		if err != nil {
+			return "", fmt.Errorf("recovery draft: %w; check the folder and try again", err)
 		}
 		if err := os.Rename(d.path, kept); errors.Is(err, fs.ErrNotExist) {
 			kept = ""
@@ -259,13 +287,44 @@ func (w *Workspace) DraftError() error {
 func (w *Workspace) Draft() (DraftInfo, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.draft.pending == nil {
+	return w.draftInfo()
+}
+
+func (w *Workspace) draftInfo() (DraftInfo, bool) {
+	pending := w.draft.pending
+	if pending == nil {
 		return DraftInfo{}, false
 	}
+	files := w.fileHashes(w.stamps)
 	return DraftInfo{
-		SavedAt:      w.draft.pending.SavedAt,
-		FilesChanged: !maps.Equal(w.draft.pending.Files, w.fileHashes(w.stamps)),
+		SavedAt:      pending.SavedAt,
+		FilesChanged: !maps.Equal(pending.Files, files),
+		Languages:    pending.languagesBeyond(w.project.ManagedLanguages),
+		Files:        fmt.Sprint(files), // In the order of the names.
 	}, true
+}
+
+// languagesBeyond returns the languages of the texts in the draft that are not in langs.
+func (d *draftFile) languagesBeyond(langs []engine.Lang) []engine.Lang {
+	missing := make(map[engine.Lang]bool)
+	add := func(lang engine.Lang) {
+		if !slices.Contains(langs, lang) {
+			missing[lang] = true
+		}
+	}
+	for _, key := range d.Keys {
+		for _, t := range key.Texts {
+			if t.Text != nil {
+				add(t.Lang)
+			}
+		}
+	}
+	for _, byLang := range d.Carried {
+		for lang := range byLang {
+			add(lang)
+		}
+	}
+	return slices.Sorted(maps.Keys(missing))
 }
 
 func (w *Workspace) fileHashes(stamps engine.Stamps) map[string]string {
@@ -284,8 +343,24 @@ func (w *Workspace) fileHashes(stamps engine.Stamps) map[string]string {
 // reloaded or discarded, also after another crash: then this error comes again.
 //
 // With any other error nothing changes: ErrNoDraft if there is none, ErrUnexported if
-// there are other edits, and ErrTranslating while a translation runs.
-func (w *Workspace) RestoreDraft() error {
+// there are other edits, ErrTranslating while a translation runs, and a
+// DraftLanguagesError if the project lacks a language.
+func (w *Workspace) RestoreDraft() error { return w.restore(func() error { return nil }) }
+
+// RestoreSeen is RestoreDraft for a user who has seen the draft as Draft returned it. If the
+// project's files or languages are others by now, nothing changes and the error is
+// ErrDraftOutdated. What the disk holds is not looked at: call CheckDisk before.
+func (w *Workspace) RestoreSeen(seen DraftInfo) error {
+	return w.restore(func() error {
+		if now, _ := w.draftInfo(); !reflect.DeepEqual(now, seen) {
+			return fmt.Errorf("%w; nothing was restored", ErrDraftOutdated)
+		}
+		return nil
+	})
+}
+
+// restore is RestoreDraft if allowed agrees, which is called with mu.
+func (w *Workspace) restore(allowed func() error) error {
 	return w.change(func() (bool, error) {
 		pending := w.draft.pending
 		switch {
@@ -293,20 +368,18 @@ func (w *Workspace) RestoreDraft() error {
 			return false, ErrTranslating
 		case pending == nil:
 			return false, ErrNoDraft
-		case w.current != w.saved:
+		// Texts that came along with a change of the folder are no edit.
+		case w.current != w.saved && !diff(w.base, w.current, w.project.ManagedLanguages, nil).empty():
 			return false, fmt.Errorf("%w; export or undo them before restoring the draft", ErrUnexported)
 		}
-		for _, key := range pending.Keys {
-			for _, t := range key.Texts {
-				if t.Text != nil && !slices.Contains(w.project.ManagedLanguages, t.Lang) {
-					return false, fmt.Errorf("the draft has texts in %q, which the project does not manage any more; "+
-						"add this language in the project settings first, or discard the draft", t.Lang)
-				}
-			}
+		if err := allowed(); err != nil {
+			return false, err
 		}
-		w.carry(pending.Carried)
+		if missing := pending.languagesBeyond(w.project.ManagedLanguages); len(missing) > 0 {
+			return false, &DraftLanguagesError{missing}
+		}
 		left := slices.Clone(pending.LeftOut)
-		for _, l := range w.apply(pending.edits) {
+		for _, l := range append(w.carry(pending), w.apply(pending.edits)...) {
 			if !slices.ContainsFunc(left, func(other LeftOut) bool { return reflect.DeepEqual(l, other) }) {
 				left = append(left, l)
 			}
@@ -345,21 +418,38 @@ func (w *Workspace) leftOut() []LeftOut {
 }
 
 // carry brings back the texts that came along to a folder without files, for the
-// languages that still have none. They are no edit, so there is no way back to before.
-func (w *Workspace) carry(texts engine.KeyLangMap) {
-	next := &state{keys: maps.Clone(w.saved.keys), links: w.saved.links}
+// languages that still have none. They are no edit, so there is no way back to before. It
+// returns the others that differ from what the files hold, unless the draft edits them.
+func (w *Workspace) carry(draft *draftFile) (left []LeftOut) {
+	touched := func(key engine.Key, lang engine.Lang) bool {
+		return slices.ContainsFunc(draft.Keys, func(e keyEdit) bool {
+			return (e.Key == key || e.RenamedFrom != nil && *e.RenamedFrom == key) &&
+				slices.ContainsFunc(e.Texts, func(t textEdit) bool { return t.Lang == lang })
+		})
+	}
+	next := &state{keys: maps.Clone(w.base.keys), links: w.base.links}
 	carried := false
-	for key, byLang := range texts {
-		for lang, t := range byLang {
-			if slices.Contains(w.project.ManagedLanguages, lang) && !slices.Contains(w.present, lang) {
+	for _, key := range slices.Sorted(maps.Keys(draft.Carried)) {
+		out := LeftOut{Key: key}
+		for _, lang := range w.project.ManagedLanguages {
+			t, ok := draft.Carried[key][lang]
+			switch {
+			case !ok:
+			case !slices.Contains(w.present, lang):
 				next.keys[key] = next.keys[key].withText(t)
 				carried = true
+			case hasText(t) && !sameText(&t, w.base.keys[key].textIn(lang)) && !touched(key, lang):
+				out.Texts = append(out.Texts, t)
 			}
+		}
+		if len(out.Texts) > 0 {
+			left = append(left, out)
 		}
 	}
 	if carried {
 		w.current, w.base, w.undo, w.redo, w.typing = next, next, nil, nil, nil
 	}
+	return left
 }
 
 // carriedTexts returns the texts of base that saved does not have.

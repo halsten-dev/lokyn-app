@@ -81,6 +81,10 @@ func TestWriteFilesReportsFailedRestore(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "a")+": could not restore") || !strings.Contains(err.Error(), kept[0]) {
 		t.Fatalf("err = %v, want it to name a and %s", err, kept[0])
 	}
+	var rollback *RollbackError
+	if !errors.As(err, &rollback) || len(rollback.Files) != 1 || rollback.Files[0].Path != filepath.Join(dir, "a") || rollback.Files[0].Backup != kept[0] {
+		t.Fatalf("err = %#v, want the file and its backup in it", err)
+	}
 	assertOnly(t, dir, filepath.Base(kept[0]), "a", "b")
 }
 

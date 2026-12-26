@@ -70,7 +70,10 @@ func TestCarriedTextsMeetAFile(t *testing.T) {
 	flush(t, w)
 	write(t, root, files{"new/en.json": `{"a": "REAL", "b": "REAL"}`})
 	again := crash(t, w)
-	must(t, again.RestoreDraft())
+	requireError(t, again.RestoreDraft(), ErrDraftIncomplete) // Two texts are in no file any more.
+	if left := again.LeftOut(); len(left) != 2 || left[0].Key != "a" || left[1].Key != "c" {
+		t.Errorf("left out: %v", left)
+	}
 	requireTexts(t, again, "a", "en=REAL fr=")
 	requireTexts(t, again, "b", "en=mine fr=")
 	requireTexts(t, again, "c", "en= fr=")

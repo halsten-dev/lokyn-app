@@ -126,21 +126,23 @@ func diff(base, next *state, langs []engine.Lang, used map[engine.Key]*usage) ed
 }
 
 // LeftOut is an edit of a draft that could not be restored: a rename if RenamedFrom is
-// set, else the removal of the decision about Var if that is set, else the removal of
-// Key. It is only information and never applied again, since newer edits may follow.
+// set, else the removal of the decision about Var if that is set, else texts of Key that no
+// file has if there are Texts, else the removal of Key. It is only information and never applied again, since newer edits may follow.
 type LeftOut struct {
 	Key         engine.Key  `json:",omitempty"`
 	RenamedFrom *engine.Key `json:",omitempty"`
 	Var         engine.Var  `json:",omitempty"`
-	// Texts holds those that the rename moved to Key but that had no place there, as
-	// the file has others.
+	// Texts holds those that had no place, as the file has others or none.
 	Texts []engine.Translation `json:",omitempty"`
 }
 
 func (l LeftOut) String() string {
 	switch {
-	case l.RenamedFrom != nil:
-		text := fmt.Sprintf("rename of %q to %q", *l.RenamedFrom, l.Key)
+	case l.RenamedFrom != nil || len(l.Texts) > 0:
+		text := fmt.Sprintf("texts of key %q", l.Key)
+		if l.RenamedFrom != nil {
+			text = fmt.Sprintf("rename of %q to %q", *l.RenamedFrom, l.Key)
+		}
 		for _, t := range l.Texts {
 			text += fmt.Sprintf(", %s text %q", t.Lang, t.OneValue)
 			if t.IsPlural {
