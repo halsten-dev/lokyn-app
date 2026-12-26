@@ -687,6 +687,7 @@ func TestAnotherProjectStartsAfresh(t *testing.T) {
 }
 
 func TestWorkspaceInASmallWindow(t *testing.T) {
+	t.Parallel()
 	c := testConfig(t)
 	c.Path = newProject(t, "shop")
 	a := New(c)

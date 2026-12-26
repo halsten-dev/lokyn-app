@@ -20,6 +20,7 @@ func (x *harness) typeAndClear(id, text string) {
 
 // The undo of a field never brings the text of another key.
 func TestFieldUndoStaysWithItsKey(t *testing.T) {
+	t.Parallel()
 	const field = "text:fr:one"
 	stays := func(t *testing.T, a *App, x *harness, key engine.Key, want string) {
 		t.Helper()

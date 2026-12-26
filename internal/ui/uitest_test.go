@@ -106,12 +106,14 @@ func (x *harness) key(k fluidui.Key, mods fluidui.Modifiers) {
 	x.settle()
 }
 
-// wait settles until ok, for Button.Do actions and goroutines.
+// wait settles until ok, for Button.Do actions and goroutines. What it waited for may have
+// come with the last frame, so it settles once more: a decision about it counts then.
 func (x *harness) wait(ok func() bool) {
 	x.t.Helper()
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		x.settle()
 		if ok() {
+			x.settle()
 			return
 		}
 	}

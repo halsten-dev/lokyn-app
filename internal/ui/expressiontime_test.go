@@ -41,9 +41,11 @@ var sixKeys = []engine.Key{"a1", "a2", "a3", "a4", "a5", "a6"}
 
 // The second click on a choice goes to what was below the choices, and must do nothing.
 func TestExpressionDoubleClickOnChoice(t *testing.T) {
+	t.Parallel()
 	for _, size := range [][2]float64{{480, 400}, {960, 640}, {1280, 800}} {
 		for _, gap := range []time.Duration{50 * ms, 80 * ms, 250 * ms, 400 * ms} {
 			t.Run(fmt.Sprint(size, gap), func(t *testing.T) {
+				t.Parallel()
 				a, x := expressions(t, many())
 				x.ui.Viewport.W, x.ui.Viewport.H = size[0], size[1]
 				a.link(t, "status", sixKeys...)
@@ -123,8 +125,10 @@ func TestExpressionDoubleClickOverSuggestion(t *testing.T) {
 
 // Taking keys out decides nothing, so it is never too fast.
 func TestExpressionQuickRemovals(t *testing.T) {
+	t.Parallel()
 	for _, gap := range []time.Duration{60 * ms, 250 * ms, 450 * ms} {
 		t.Run(fmt.Sprint(gap), func(t *testing.T) {
+			t.Parallel()
 			a, x := expressions(t, many())
 			x.ui.Viewport.H = 900
 			a.link(t, "status", append(slices.Clone(sixKeys), "o1", "o2")...)
@@ -155,6 +159,7 @@ const justChanged = "This has just changed"
 
 // Whatever changes what is decided on, the user gets time to see it.
 func TestExpressionDecisionTooEarly(t *testing.T) {
+	t.Parallel()
 	moved := files{"a.go": strings.Replace(calls(`lokyn.L(x)`, two, `lokyn.L(y)`), "func f", "func g", 1)}
 	addOpen := func(x *harness) {
 		x.ui.FocusWidget(addKeyInput)
@@ -196,6 +201,7 @@ func TestExpressionDecisionTooEarly(t *testing.T) {
 	} {
 		for _, by := range []string{"pointer", "key"} {
 			t.Run(name+"/"+by, func(t *testing.T) {
+				t.Parallel()
 				a, x := expressions(t, twoExpressions())
 				x.ui.Viewport.H = 900
 				x.choose("x")
@@ -304,6 +310,7 @@ func (c *countingClipboard) ReadText() (string, error) { c.times++; return c.cli
 
 // The text that is selected goes away with the paste.
 func TestExpressionPasteOverSelection(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		text     string
 		from, to int
@@ -378,6 +385,7 @@ func TestExpressionButtonsInALowWindow(t *testing.T) {
 
 // Questions get the same time as decisions.
 func TestQuestionsTooEarly(t *testing.T) {
+	t.Parallel()
 	t.Run("singular", func(t *testing.T) {
 		a, x := project(t, files{"a.go": calls(`lokyn.L("k")`, `lokyn.P("k", 2)`), "tr/en.json": `{"k": {"One": "a", "Other": "b"}}`})
 		x.click(x.findRow(keyList, "name", "k").ID)
@@ -438,6 +446,7 @@ func TestQuestionsTooEarly(t *testing.T) {
 
 // The second click of a double click on "Cancel" is not for what the dialog covered.
 func TestDoubleClickClosesOnlyTheDialog(t *testing.T) {
+	t.Parallel()
 	a, x := expressions(t, files{"a.go": calls(`lokyn.L(s)`)})
 	a.link(t, "s", "open")
 	a.rewrite(t, files{"a.go": strings.Replace(calls(`lokyn.L(s)`), "func f", "func g", 1)})
@@ -494,6 +503,7 @@ const didNotCount = "This click did not count"
 
 // The row below comes up by one, so the button of another key is under the pointer.
 func TestExpressionDoubleClickOnUseInstead(t *testing.T) {
+	t.Parallel()
 	a, x := expressions(t, files{"a.go": calls(`lokyn.L(status)`),
 		"tr/en.json": `{"Save all files": "a", "Save all filed": "b", "Open the door now": "c"}`})
 	x.ui.Viewport.H = 900
@@ -516,6 +526,7 @@ func TestExpressionDoubleClickOnUseInstead(t *testing.T) {
 }
 
 func TestExpressionDoubleClickOnNext(t *testing.T) {
+	t.Parallel()
 	_, x := expressions(t, files{"a.go": calls(`b, c := x, x`, `lokyn.L(x)`, `lokyn.L(b)`, `lokyn.L(c)`)})
 	x.choose("x")
 	x.clickTwice(nextExpressionButton, 200*ms)
@@ -533,6 +544,7 @@ func TestExpressionDoubleClickOnNext(t *testing.T) {
 
 // A click right after Escape is no double click, wherever the pointer rested.
 func TestExpressionClickAfterEscape(t *testing.T) {
+	t.Parallel()
 	a, x := expressions(t, many())
 	x.ui.Viewport.H = 900
 	a.link(t, "status", sixKeys...)
@@ -562,6 +574,7 @@ func TestExpressionClickAfterEscape(t *testing.T) {
 
 // Only the first repetition of a held key looks like a press.
 func TestExpressionHeldDelete(t *testing.T) {
+	t.Parallel()
 	a, x := expressions(t, many())
 	a.link(t, "status", append(slices.Clone(sixKeys), "o1", "o2")...)
 	x.choose("status")

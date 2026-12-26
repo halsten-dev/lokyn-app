@@ -165,6 +165,7 @@ func (x *harness) reach(id string) {
 }
 
 func TestSmallWindowWithNotices(t *testing.T) {
+	t.Parallel()
 	c := testConfig(t)
 	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
 		c.Settings.Recent = append(c.Settings.Recent, "/"+name)

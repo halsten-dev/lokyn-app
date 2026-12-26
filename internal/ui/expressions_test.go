@@ -647,6 +647,7 @@ func TestExpressionEditsAreKept(t *testing.T) {
 }
 
 func TestExpressionLeave(t *testing.T) {
+	t.Parallel()
 	open := func(t *testing.T) (*App, *harness) {
 		a, x := expressions(t, choice)
 		x.choose("status")
@@ -848,6 +849,7 @@ func TestExpressionConfirmKeepsFocus(t *testing.T) {
 }
 
 func TestExpressionInASmallWindow(t *testing.T) {
+	t.Parallel()
 	c := testConfig(t)
 	c.Path = newProject(t, "shop")
 	write(t, c.Path, files{"a.go": calls(`lokyn.L("open")`, `lokyn.L(x)`)})
@@ -924,9 +926,11 @@ func TestExpressionSpeed(t *testing.T) {
 
 // After Delete the user goes on in the list, whichever row it was.
 func TestExpressionDeleteKeepsFocus(t *testing.T) {
+	t.Parallel()
 	for _, height := range []float64{400, 640, 800} {
 		for at := range 4 {
 			t.Run(fmt.Sprintf("%v/%d", height, at), func(t *testing.T) {
+				t.Parallel()
 				a, x := expressions(t, choice)
 				x.ui.Viewport.H = height
 				x.choose("status")

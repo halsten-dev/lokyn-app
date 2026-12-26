@@ -216,6 +216,7 @@ func TestExpressionListChangedBeforeDecision(t *testing.T) {
 // What a click asks for is about the expression that is on screen, not about one that was
 // selected just before and is shown next.
 func TestExpressionActionsAfterSelection(t *testing.T) {
+	t.Parallel()
 	content := files{"a.go": calls(`lokyn.L("open")`, two, `lokyn.L(y)`, `z := x`, `lokyn.L(z)`),
 		"tr/en.json": `{"open": "Open", "closed": "Closed", "Save all": "Save all"}`}
 	for name, c := range map[string]struct {
@@ -310,6 +311,7 @@ func TestExpressionSuggestionAfterSelection(t *testing.T) {
 
 // The second click of a double click never does something of another kind than the first.
 func TestExpressionDoubleClick(t *testing.T) {
+	t.Parallel()
 	unresolved := `unresolved []`
 	for name, c := range map[string]struct {
 		linked bool // It begins with a confirmed list.
@@ -355,6 +357,7 @@ func TestExpressionDoubleClick(t *testing.T) {
 }
 
 func TestExpressionDoubleClickOnSuggestion(t *testing.T) {
+	t.Parallel()
 	for _, height := range []float64{400, 640, 900} {
 		for _, ignored := range []bool{false, true} {
 			t.Run(fmt.Sprint(height, ignored), func(t *testing.T) {
