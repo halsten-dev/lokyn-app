@@ -144,7 +144,10 @@ func sameKeys(a, b engine.Keys) bool {
 // publishEdits tells the list, and whoever leaves the project, which lists have changes.
 func (a *App) publishEdits() {
 	d := &a.links
-	next := unconfirmedLists{session: d.session, rows: make(map[engine.Var]workspace.ExpressionRow, len(d.edits))}
+	next := unconfirmedLists{rows: make(map[engine.Var]workspace.ExpressionRow, len(d.edits))}
+	if d.session != nil {
+		next.session = d.session.id
+	}
 	for v, e := range d.edits {
 		next.rows[v] = e.shown.ExpressionRow
 	}

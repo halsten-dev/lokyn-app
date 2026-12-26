@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/halsten-dev/lokyn"
 
@@ -14,6 +15,9 @@ import (
 
 // session is the open project with the work that goes on for it.
 type session struct {
+	// id stands for the session in a Property, which compares the values that pointers lead
+	// to. It would read the whole project while others change it.
+	id   int64
 	ws   *workspace.Workspace
 	root string
 	// changed holds a value if the workspace has changed since watch looked.
@@ -28,8 +32,10 @@ type session struct {
 	running sync.WaitGroup
 }
 
+var sessions atomic.Int64
+
 func newSession(w *workspace.Workspace) *session {
-	return &session{ws: w, root: w.Project().LocationPath, changed: make(chan struct{}, 1), stale: make(chan struct{}, 1)}
+	return &session{id: sessions.Add(1), ws: w, root: w.Project().LocationPath, changed: make(chan struct{}, 1), stale: make(chan struct{}, 1)}
 }
 
 // touch has the page show the state of the project again, soon. It never waits.

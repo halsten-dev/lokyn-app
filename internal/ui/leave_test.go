@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -367,4 +369,52 @@ func TestNoQuestionWhileOpening(t *testing.T) {
 	x.waitOn("leave-anyway") // This one is about the newest request.
 	x.click("leave-anyway")
 	x.waitProject("newest")
+}
+
+// A Property compares what the pointers in its value lead to. With a session among them it
+// would read the project while a scan changes it.
+func TestPropertiesHoldNoSession(t *testing.T) {
+	session := reflect.TypeFor[session]()
+	var holds func(value reflect.Type, seen map[reflect.Type]bool) bool
+	holds = func(value reflect.Type, seen map[reflect.Type]bool) bool {
+		if value == session {
+			return true
+		}
+		if seen[value] {
+			return false
+		}
+		seen[value] = true
+		switch value.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+			return holds(value.Elem(), seen)
+		case reflect.Struct:
+			for i := range value.NumField() {
+				if holds(value.Field(i).Type, seen) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	found := 0
+	var walk func(name string, part reflect.Type)
+	walk = func(name string, part reflect.Type) {
+		for i := range part.NumField() {
+			field := part.Field(i)
+			at := name + "." + field.Name
+			switch {
+			case field.Type.Kind() == reflect.Pointer && strings.HasPrefix(field.Type.Elem().Name(), "Property["):
+				found++
+				if value, _ := field.Type.Elem().FieldByName("value"); holds(value.Type, map[reflect.Type]bool{}) {
+					t.Errorf("%s holds a session", at)
+				}
+			case field.Type.Kind() == reflect.Struct && field.Type.PkgPath() == part.PkgPath():
+				walk(at, field.Type)
+			}
+		}
+	}
+	walk("App", reflect.TypeFor[App]())
+	if found < 40 {
+		t.Errorf("only %d properties were looked at", found)
+	}
 }

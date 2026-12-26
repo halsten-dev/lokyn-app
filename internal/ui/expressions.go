@@ -61,13 +61,13 @@ func indexOfExpression(rows []expressionRow, v engine.Var) int {
 // unconfirmedLists holds the expressions whose lists have changes that are not confirmed.
 // It is never changed, only replaced.
 type unconfirmedLists struct {
-	session *session
+	session int64                                  // Its ID.
 	rows    map[engine.Var]workspace.ExpressionRow // As they were shown last.
 }
 
 // in returns those of a session.
 func (u unconfirmedLists) in(s *session) map[engine.Var]workspace.ExpressionRow {
-	if u.session != s {
+	if s == nil || u.session != s.id {
 		return nil
 	}
 	return u.rows
