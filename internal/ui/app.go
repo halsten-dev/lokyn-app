@@ -9,6 +9,7 @@ import (
 	"github.com/halsten-dev/lokyn"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 
+	"github.com/halsten-dev/lokyn-app/internal/deepl"
 	"github.com/halsten-dev/lokyn-app/internal/settings"
 	"github.com/halsten-dev/lokyn-app/internal/watch"
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
@@ -63,6 +64,21 @@ type App struct {
 	deciding   *fluidui.Property[bool] // The draft is being restored or discarded.
 	askDiscard *fluidui.Property[bool]
 
+	// What the list of keys shows is chosen by filter, one of the filter constants, and
+	// by search. selected is the key of the detail.
+	filter, search *fluidui.Property[string]
+	selected       *fluidui.Property[selection]
+	filters        *fluidui.Property[[]filterRow]
+	rows           *fluidui.Property[[]keyRow]
+	noRows         *fluidui.Property[string] // Why there are none, or empty.
+	info           *fluidui.Property[string] // What the last action did not do, or empty.
+	shown          shownKeys                 // Guarded by refreshing.
+	toReveal       atomic.Bool               // The list has to scroll to the selected key.
+	detail         keyDetail                 // Belongs to the UI thread, except its properties.
+	askSingular    *fluidui.Property[bool]
+	newKey         newKeyForm
+	translation    translation
+
 	picking atomic.Bool
 	saving  sync.Mutex // Held while the settings are written. Taken before mu.
 	// switching is held while the open project is replaced or closed, which can take
@@ -84,6 +100,7 @@ type App struct {
 	// Replaced by tests.
 	openWorkspace func(dir string, o workspace.Options) (*workspace.Workspace, error)
 	startWatch    func(root string, extra []string, on func(watch.Kind)) (stop func(), err error)
+	newTranslator func(key string) workspace.Translator
 	closed        func(root string) // Told when a project that nobody waits for is closed.
 }
 
@@ -103,11 +120,34 @@ func New(c Config) *App {
 		outside:       fluidui.NewProperty(false),
 		deciding:      fluidui.NewProperty(false),
 		askDiscard:    fluidui.NewProperty(false),
+		filter:        fluidui.NewProperty(filterAll),
+		search:        fluidui.NewProperty(""),
+		selected:      fluidui.NewProperty(selection{}),
+		filters:       fluidui.NewProperty(filterRows(projectView{})),
+		rows:          fluidui.NewProperty([]keyRow(nil)),
+		noRows:        fluidui.NewProperty(""),
+		info:          fluidui.NewProperty(""),
+		detail:        newKeyDetail(),
+		askSingular:   fluidui.NewProperty(false),
+		newKey:        newNewKeyForm(),
+		translation:   newTranslation(),
 		settings:      c.Settings,
 		openWorkspace: workspace.Open,
 		startWatch:    watch.Start,
+		newTranslator: func(key string) workspace.Translator { return deepl.New(key) },
 		closed:        func(string) {},
 	}
+	show := func() {
+		if s := a.current(); s != nil {
+			s.touch()
+		}
+	}
+	a.filter.Watch(func(string) { show() })
+	a.search.Watch(func(string) { show() })
+	a.selected.Watch(func(selection) {
+		show()
+		a.post(a.showDetail)
+	})
 	a.showRecent(c.Settings.Recent)
 	return a
 }
@@ -115,6 +155,8 @@ func New(c Config) *App {
 // Attach gives the app the UI that shows its Content, and starts it.
 func (a *App) Attach(ui *fluidui.UI) {
 	a.ui.Store(ui)
+	ui.OnKey = func(key fluidui.Key, mods fluidui.Modifiers) bool { return a.onKey(ui, key, mods) }
+	ui.OnEvent = a.onFieldEvent
 	if locale, err := fluidui.NewLocale(a.config.Settings.Language); err == nil {
 		ui.SetLocale(locale) // The toolkit's own words.
 	}
@@ -148,6 +190,10 @@ func (a *App) Content() fluidui.Element {
 				BindVisible(fluidui.Computed(a.loading, func(what string) bool { return what == "" })),
 		).Fluid().MinHeight(fluidui.Percent(100))).Fill(),
 		a.discardDialog(),
+		a.singularDialog(),
+		a.newKeyDialog(),
+		a.translationDialog(),
+		a.noDeepLDialog(),
 	).Fill()
 }
 
@@ -174,7 +220,7 @@ func (a *App) post(f func(ui *fluidui.UI)) {
 func (a *App) focus(id string) {
 	a.post(func(ui *fluidui.UI) {
 		if ui.Focused() == "" {
-			ui.FocusWidget(id)
+			ui.RestoreFocus(id) // FocusWidget would open the tooltip, even after a click.
 		}
 	})
 }

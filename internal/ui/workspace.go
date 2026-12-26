@@ -1,0 +1,296 @@
+package ui
+
+import (
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/halsten-dev/lokyn"
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
+
+	"github.com/halsten-dev/lokyn-app/internal/workspace"
+)
+
+const (
+	backButton   = "back"
+	filterPanel  = "filter-panel"
+	filterSelect = "filter-select"
+	listPanel    = "list-panel"
+	searchField  = "search"
+
+	translateLarge = "translate-missing"
+	translateSmall = "translate-missing-small" // In its place if the window is narrow.
+)
+
+// projectView is what the workspace page shows of the open project as a whole.
+type projectView struct {
+	Name             string
+	Counts           workspace.Counts
+	Renames          int
+	CanUndo, CanRedo bool
+	Broken           string // Names the source files that cannot be read, or is empty.
+	// Pending means that the user has to decide about the draft of an earlier session,
+	// before anything can be edited.
+	Pending      bool
+	SavedAt      time.Time
+	FilesChanged bool
+	DraftProblem string
+	LeftOut      string
+}
+
+// refresh shows the current state of a project, if it is still the open one. It can take
+// some milliseconds, so it is not called on the UI thread.
+func (a *App) refresh(s *session) {
+	a.refreshing.Lock()
+	defer a.refreshing.Unlock()
+	if a.current() != s {
+		return
+	}
+	w := s.ws
+	v := projectView{Name: filepath.Base(s.root), Counts: w.Counts(), Renames: len(w.Renames()),
+		CanUndo: w.CanUndo(), CanRedo: w.CanRedo(), Broken: brokenText(w.Broken())}
+	draft, pending := w.Draft()
+	v.Pending, v.SavedAt, v.FilesChanged = pending, draft.SavedAt, draft.FilesChanged
+	if err := w.DraftError(); err != nil {
+		v.DraftProblem = lokyn.L("There is a problem with the recovery draft, which protects edits that are not exported.") + "\n" + detail(err)
+	}
+	if left := w.LeftOut(); len(left) > 0 {
+		lines := []string{lokyn.L("These earlier edits do not fit the project any more and were left out. Look at them and repeat them if you still need them:")}
+		for _, l := range left {
+			lines = append(lines, "• "+leftOutText(l))
+		}
+		v.LeftOut = strings.Join(lines, "\n")
+	}
+	a.view.Set(v)
+	a.showFilters(v)
+	a.showKeys(s)
+	a.post(a.showDetail)
+}
+
+// resetPage forgets what the page showed of the project before.
+func (a *App) resetPage() {
+	a.filter.Set(filterAll)
+	a.search.Set("")
+	a.selected.Set(selection{})
+	a.info.Set("")
+	a.translation.reset()
+	for _, open := range a.dialogs() {
+		open.Set(false)
+	}
+}
+
+// dialogs returns the state of every dialog over the page.
+func (a *App) dialogs() []*fluidui.Property[bool] {
+	return []*fluidui.Property[bool]{a.askDiscard, a.newKey.open, a.askSingular, a.translation.ask, a.translation.noKey}
+}
+
+// ready reports whether the page can be used now.
+func (a *App) ready() bool {
+	if a.page.Get() != pageWorkspace || a.loading.Get() != "" || a.view.Get().Pending || a.current() == nil {
+		return false
+	}
+	for _, open := range a.dialogs() {
+		if open.Get() {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) workspacePage() fluidui.Element {
+	text := func(f func(projectView) string) fluidui.Ref[string] { return fluidui.Computed(a.view, f) }
+	outside := fluidui.Computed(a.outside, func(on bool) string {
+		if !on {
+			return ""
+		}
+		return lokyn.L("The project's files were changed outside the app. Your edits that are not exported are kept.")
+	})
+	rescan := func(id string) fluidui.Element {
+		return fluidui.Button(lokyn.L("Rescan")).ID(id).Variant(fluidui.Outline).OnClick(a.rescanNow)
+	}
+	later := fluidui.Computed(a.filter, isLater)
+	keys := fluidui.Computed(a.filter, func(id string) bool { return !isLater(id) })
+	// The toolbar comes before the panels, so they are fitted before both.
+	return fluidui.ScrollArea(fluidui.FlexColumn(
+		a.toolbar(),
+		notice("no-drafts", fluidui.ToneWarning, fluidui.NewProperty(a.noDraftsText())),
+		notice("watching", fluidui.ToneNone, a.watching, rescan("rescan")),
+		notice("scanning", fluidui.ToneWarning, a.scanning, rescan("rescan-failed")),
+		notice("broken", fluidui.ToneWarning, text(func(v projectView) string { return v.Broken })),
+		notice("outside", fluidui.ToneWarning, outside),
+		notice("draft-problem", fluidui.ToneWarning, text(func(v projectView) string { return v.DraftProblem })),
+		notice("info", fluidui.ToneNone, a.info,
+			fluidui.Button(lokyn.L("Close")).ID("info-close").Variant(fluidui.Ghost).OnClick(func() { a.info.Set("") })),
+		a.recoveryQuestion(),
+		fluidui.FlexColumn(
+			notice("left-out", fluidui.ToneWarning, text(func(v projectView) string { return v.LeftOut })),
+			a.translationPanel(),
+			fluidui.FlexRow(
+				a.filterPanel(),
+				fluidui.FlexRow(a.listPanel(), a.detailPanel()).Gap(16).Grow(1).Basis(fluidui.Px(0)).
+					MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)).BindVisible(keys),
+				a.laterPanel().BindVisible(later),
+			).Gap(16).Fluid().Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(minPageHeight)),
+		).Gap(12).Fluid().Grow(1).BindVisible(a.decided()),
+	).Gap(12).Padding(16, 16, 16, 16).Fluid().MinHeight(fluidui.Percent(100))).Fill().WithBeforeLayout(fitPanels)
+}
+
+// decided tells whether nothing waits for the user's decision about a draft.
+func (a *App) decided() fluidui.Ref[bool] {
+	return fluidui.Computed(a.view, func(v projectView) bool { return !v.Pending })
+}
+
+// fitPanels gives the filters a column of their own, and a button its text, only if there
+// is room for it.
+func fitPanels(ui *fluidui.UI, _ *fluidui.Widget) {
+	width := ui.Viewport.W
+	narrow := width < 760
+	set := func(id string, f func(*fluidui.Widget)) {
+		if w, ok := ui.Lookup(id); ok {
+			f(w)
+		}
+	}
+	set(filterPanel, func(w *fluidui.Widget) { w.Hidden = narrow })
+	set(translateLarge, func(w *fluidui.Widget) { w.Hidden = narrow })
+	set(translateSmall, func(w *fluidui.Widget) { w.Hidden = !narrow })
+	set(filterSelect, func(w *fluidui.Widget) { w.Hidden = !narrow })
+	part := 0.33
+	if narrow {
+		part = 0.41
+	}
+	set(listPanel, func(w *fluidui.Widget) { w.Flex.Width = fluidui.Px(min(width*part, 380)) })
+}
+
+func (a *App) toolbar() fluidui.Element {
+	can := func(f func(projectView) bool) fluidui.Ref[bool] { return fluidui.Computed(a.view, f) }
+	return fluidui.FlexRow(
+		iconButton(backButton, lucide.ArrowLeft, lokyn.L("Back to the projects"), "", a.back),
+		fluidui.Text("").ID("project-name").FontSize(20).Weight(600).
+			BindText(fluidui.Computed(a.view, func(v projectView) string { return v.Name })).Truncate().
+			Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(60)),
+		fluidui.FlexRow(
+			iconButton("undo", lucide.Undo2, lokyn.L("Undo"), shortcut("Z"), a.undo).
+				BindEnabled(can(func(v projectView) bool { return v.CanUndo })),
+			iconButton("redo", lucide.Redo2, lokyn.L("Redo"), shortcut("Shift", "Z"), a.redo).
+				BindEnabled(can(func(v projectView) bool { return v.CanRedo })),
+			iconButton("rescan-project", lucide.RefreshCw, lokyn.L("Rescan the code"), shortcut("R"), a.rescanNow),
+			fluidui.Button(lokyn.L("Translate missing…")).ID(translateLarge).Variant(fluidui.Outline).
+				WithTooltip(withShortcut(lokyn.L("Translate every missing text with DeepL"), shortcut("Shift", "T"))).
+				BindEnabled(a.translation.idle()).OnClick(a.translateMissing),
+			iconButton(translateSmall, lucide.Languages, lokyn.L("Translate every missing text with DeepL"),
+				shortcut("Shift", "T"), a.translateMissing).BindEnabled(a.translation.idle()),
+			fluidui.Button(lokyn.L("Export")).ID("export-project").
+				WithTooltip(withShortcut(lokyn.L("Write the texts into the project"), shortcut("E"))).OnClick(a.export),
+		).Gap(4).Align(fluidui.AlignCenter).NoShrink().BindVisible(a.decided()),
+	).Gap(8).Align(fluidui.AlignCenter).Fluid().NoShrink()
+}
+
+func iconButton(id string, icon lucide.Icon, label, keys string, do func()) fluidui.Element {
+	return fluidui.NewButton(label, fluidui.ButtonProps{
+		Variant: fluidui.Ghost, IconOnly: true, Icons: fluidui.IconSlots{Leading: icon},
+	}).ID(id).WithTooltip(withShortcut(label, keys)).OnClick(do)
+}
+
+// shortcut names Ctrl, or Command on macOS, with the given keys.
+func shortcut(keys ...string) string {
+	if runtime.GOOS == "darwin" {
+		return "⌘" + strings.NewReplacer("Shift", "⇧", "Enter", "↩").Replace(strings.Join(keys, ""))
+	}
+	names := []string{lokyn.L("Ctrl")}
+	for _, key := range keys {
+		switch key {
+		case "Shift":
+			key = lokyn.L("Shift")
+		case "Enter":
+			key = lokyn.L("Enter")
+		}
+		names = append(names, key)
+	}
+	return strings.Join(names, "+")
+}
+
+func withShortcut(text, keys string) string {
+	if keys == "" {
+		return text
+	}
+	return text + " (" + keys + ")"
+}
+
+// onKey handles the shortcuts of the page. It comes before the editing of texts.
+func (a *App) onKey(ui *fluidui.UI, key fluidui.Key, mods fluidui.Modifiers) bool {
+	if !a.ready() {
+		return false
+	}
+	if mods == (fluidui.Modifiers{}) {
+		if ui.Focused() == searchField && (key == fluidui.KeyDown || key == fluidui.KeyEnter) {
+			a.enterList()
+			return true
+		}
+		return false
+	}
+	command, other := mods.Control, mods.Meta
+	if runtime.GOOS == "darwin" {
+		command, other = other, command
+	}
+	if !command || other || mods.Alt {
+		return false
+	}
+	switch key = fluidui.Key(strings.ToLower(string(key))); {
+	case key == fluidui.KeyZ:
+		if inTextField(ui) {
+			return false // The field has its own undo.
+		}
+		if mods.Shift {
+			a.redo()
+		} else {
+			a.undo()
+		}
+	case key == fluidui.KeyT && mods.Shift:
+		a.translateMissing()
+	case mods.Shift:
+		return false
+	case key == fluidui.KeyT:
+		a.translateSelected()
+	case key == fluidui.KeyF:
+		a.find(ui)
+	case key == fluidui.KeyR:
+		a.rescanNow()
+	case key == fluidui.KeyN:
+		a.askNewKey()
+	case key == fluidui.KeyE:
+		a.export()
+	case key == fluidui.KeyEnter:
+		a.nextMissing()
+	default:
+		return false
+	}
+	return true
+}
+
+func inTextField(ui *fluidui.UI) bool {
+	w, ok := ui.Lookup(ui.Focused())
+	return ok && (w.Kind == fluidui.InputKind || w.Kind == fluidui.TextareaKind)
+}
+
+func (a *App) undo() {
+	if s := a.current(); s != nil {
+		a.problem.Set("")
+		s.ws.Undo()
+	}
+}
+
+func (a *App) redo() {
+	s := a.current()
+	if s == nil {
+		return
+	}
+	a.problem.Set("")
+	if err := s.ws.Redo(); err != nil {
+		a.fail(err)
+	}
+}
+
+// export is a placeholder.
+func (a *App) export() { a.info.Set(lokyn.L("Exporting comes with a later version of the app.")) }

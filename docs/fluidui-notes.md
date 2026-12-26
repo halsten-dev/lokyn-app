@@ -404,3 +404,21 @@ frames, so what a short goroutine sets is in it.
 - Choosing a folder in the dialog.
 - The title-bar close button.
 - `wails3 build` / `wails3 package`.
+
+## Workspace screen findings (run, live)
+
+- `Icon` and `NewIcon` ignore `Tone`: give `IconOptions{Color: fluidui.ColorDestructive}`.
+  There is no theme colour for a warning.
+- `Heading3` typography ignores `Truncate` and breaks inside words. `Text` with a size
+  and `Truncate` cuts.
+- `FocusWidget` opens the control's tooltip. `RestoreFocus` does so only if the last
+  input was the keyboard.
+- A focused text field ignores a new property value, and takes it with the next key or
+  blur. To change it: `ui.Blur()`, set the property, and give the focus back in a later
+  `ui.Post`, since bindings reach the control only then.
+- A `List` in a column of a scroll area gets no height from that column's `Flex.Height`:
+  set the height on the list itself. It clears its `Select` value when the row is gone.
+- `List` rows are slots (`<list>:row:<n>`) that are used again. The place of a slot, not
+  its number, tells its row.
+- With `WAILS_FLUIDUI_MCP` the headless recipe above can also click, type and take
+  pictures of any state.

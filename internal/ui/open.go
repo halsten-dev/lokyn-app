@@ -61,7 +61,9 @@ func (a *App) showIfOpen(n int, root string) bool {
 	return true
 }
 
-func (a *App) options() workspace.Options { return workspace.Options{DraftDir: a.config.StateDir} }
+func (a *App) options() workspace.Options {
+	return workspace.Options{DraftDir: a.config.StateDir, Translator: a.translator()}
+}
 
 // projectFolder returns the absolute path of an existing folder.
 func projectFolder(dir string) (string, error) {
@@ -156,7 +158,7 @@ func (a *App) home() string {
 func (a *App) show(page string) {
 	a.page.Set(page)
 	first := map[string]string{
-		pageStart: openButton, pageCreate: exportField, pageWorkspace: backButton, pageSettings: "settings-back",
+		pageStart: openButton, pageCreate: exportField, pageWorkspace: searchField, pageSettings: "settings-back",
 	}[page]
 	if page == pageWorkspace && a.view.Get().Pending {
 		first = restoreButton
@@ -228,13 +230,10 @@ func (a *App) adopt(n int, w *workspace.Workspace, created string) bool {
 	a.watching.Set("")
 	a.scanning.Set("")
 	a.outside.Set(false)
-	a.askDiscard.Set(false)
+	a.resetPage()
 	s.ws.OnChange(func() {
-		a.refresh(s)
-		select {
-		case s.changed <- struct{}{}:
-		default:
-		}
+		s.touch()
+		signal(s.changed)
 	})
 	a.begins(s)
 	a.finish(n, pageWorkspace)

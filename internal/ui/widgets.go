@@ -58,6 +58,12 @@ func openRows(list fluidui.Element, open func()) fluidui.Element {
 		}
 		return false
 	}
+	return onRowEnter(list, open)
+}
+
+// onRowEnter calls do when Enter is pressed on a row of a list, which it selects.
+func onRowEnter(list fluidui.Element, do func()) fluidui.Element {
+	rows := list.Widget.ID + ":row:"
 	// A row does not pass Enter on. The list makes the rows as it needs them and then
 	// uses them again for other values.
 	ready := 0
@@ -71,7 +77,7 @@ func openRows(list fluidui.Element, open func()) fluidui.Element {
 			row.OnKey = func(key fluidui.Key, mods fluidui.Modifiers) bool {
 				handled := selects(key, mods)
 				if handled && key == fluidui.KeyEnter {
-					open()
+					do()
 				}
 				return handled
 			}

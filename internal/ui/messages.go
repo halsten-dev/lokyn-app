@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -82,10 +83,23 @@ var known = []struct {
 	{deepl.ErrLanguages, func() string {
 		return lokyn.L("DeepL does not translate between these languages. Translate the texts by hand.")
 	}},
+	{workspace.ErrNoTranslation, func() string {
+		return lokyn.L("DeepL gave no translation. Translate the text by hand.")
+	}},
 	{deepl.ErrText, func() string { return lokyn.L("DeepL cannot translate this text. Translate it by hand.") }},
 	{deepl.ErrPlaceholder, func() string {
 		return lokyn.L("The translation lost a placeholder and was not used. Translate the text by hand.")
 	}},
+}
+
+// reason is the first half of message, for where the key is named already.
+func reason(err error) string {
+	for _, k := range known {
+		if errors.Is(err, k.err) {
+			return k.text()
+		}
+	}
+	return message(err)
 }
 
 func noKey() string { return lokyn.L("There is no DeepL key. Enter one in the settings.") }
@@ -127,6 +141,51 @@ func message(err error) string {
 
 // detail quotes an error in the words of the layers below, which are English.
 func detail(err error) string { return fmt.Sprintf(lokyn.L("Details: %s"), err) }
+
+// translatedText tells what a translation job did.
+func translatedText(result workspace.TranslateResult, err error) string {
+	n := result.Translated
+	kept := lokyn.L("No text was changed.")
+	if n > 0 {
+		kept = fmt.Sprintf(lokyn.P("%d translated texts are kept.", n), n)
+	}
+	var text string
+	switch {
+	case errors.Is(err, context.Canceled):
+		text = lokyn.L("The translation was cancelled.") + " " + kept
+	case err != nil:
+		text = message(err) + "\n" + kept
+	case n == 0 && len(result.Rejected) == 0:
+		text = lokyn.L("There was nothing to translate.")
+	case n == 0:
+		text = kept
+	default:
+		text = fmt.Sprintf(lokyn.P("%d texts were translated. Look through them, and undo if you do not want them.", n), n)
+	}
+	if rejected := len(result.Rejected); rejected > 0 {
+		text += "\n" + fmt.Sprintf(lokyn.P("%d keys were not translated:", rejected), rejected)
+	}
+	return text
+}
+
+// brokenText names the source files that could not be read. A folder that cannot be
+// scanned at all has a message of its own.
+func brokenText(broken []engine.BrokenFile) string {
+	const most = 5
+	broken = slices.DeleteFunc(broken, func(b engine.BrokenFile) bool { return b.File == "." })
+	if len(broken) == 0 {
+		return ""
+	}
+	text := lokyn.L("Some source files cannot be read, so keys may be missing here and unused keys cannot be removed. Correct these files:")
+	for i, b := range broken {
+		if i == most {
+			rest := len(broken) - most
+			return text + "\n" + fmt.Sprintf(lokyn.P("and %d more", rest), rest)
+		}
+		text += "\n• " + b.File + "\n   " + detail(b.Err)
+	}
+	return text
+}
 
 // leaveMessage tells what would be lost by leaving a project.
 func leaveMessage(q *leaveQuestion) string {

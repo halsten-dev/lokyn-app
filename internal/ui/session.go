@@ -18,6 +18,9 @@ type session struct {
 	root string
 	// changed holds a value if the workspace has changed since watch looked.
 	changed chan struct{}
+	// stale holds a value if the page does not show the latest state. As it holds only
+	// one, many changes in a row are shown at once.
+	stale chan struct{}
 
 	mu      sync.Mutex
 	ctx     context.Context // Nil while no work is taken.
@@ -26,7 +29,17 @@ type session struct {
 }
 
 func newSession(w *workspace.Workspace) *session {
-	return &session{ws: w, root: w.Project().LocationPath, changed: make(chan struct{}, 1)}
+	return &session{ws: w, root: w.Project().LocationPath, changed: make(chan struct{}, 1), stale: make(chan struct{}, 1)}
+}
+
+// touch has the page show the state of the project again, soon. It never waits.
+func (s *session) touch() { signal(s.stale) }
+
+func signal(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
 }
 
 // run starts a job on its own goroutine, unless the project is being closed. The job must
@@ -59,7 +72,20 @@ func (a *App) begins(s *session) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.mu.Unlock()
 	a.refresh(s)
+	s.run(func(ctx context.Context) { a.keepShown(ctx, s) })
 	s.run(func(ctx context.Context) { a.watch(ctx, s) })
+}
+
+// keepShown shows each change of the project.
+func (a *App) keepShown(ctx context.Context, s *session) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.stale:
+			a.refresh(s)
+		}
+	}
 }
 
 // watch keeps the project's files watched. It starts again when the export folder is

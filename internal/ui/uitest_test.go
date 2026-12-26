@@ -204,3 +204,6 @@ func leaveDraft(t *testing.T, c Config, root string) {
 	must(t, w.SetText("one", "fr", workspace.FormOne, "Un"))
 	must(t, w.Close())
 }
+
+// pause gives other goroutines a moment.
+func (x *harness) pause() { time.Sleep(time.Millisecond) }

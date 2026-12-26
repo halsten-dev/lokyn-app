@@ -17,9 +17,12 @@ func TestOpenPath(t *testing.T) {
 	c.Path = newProject(t, "shop")
 	_, x := start(t, c)
 	x.waitOn("project-name")
-	for id, want := range map[string]string{"project-name": "shop", "count-all": "2", "count-missing": "2", "count-new": "1", "count-unused": "0"} {
-		if text := x.find(id).Text; text != want {
-			t.Errorf("%s shows %q, want %q", id, text, want)
+	if text := x.find("project-name").Text; text != "shop" {
+		t.Errorf("project %q", text)
+	}
+	for label, want := range map[string]string{"All keys": "2", "Missing": "2", "New": "1", "Unused": "0"} {
+		if text := x.count(label); text != want {
+			t.Errorf("%s shows %q, want %q", label, text, want)
 		}
 	}
 	x.click("back")
@@ -211,9 +214,9 @@ func TestWatchedFiles(t *testing.T) {
 		t.Error("a notice without a reason")
 	}
 	write(t, c.Path, files{"b.go": "package a\n\nimport \"github.com/halsten-dev/lokyn\"\n\nfunc g() { lokyn.L(\"three\") }\n"})
-	x.wait(func() bool { return x.find("count-all").Text == "3" })
+	x.wait(func() bool { return x.count("All keys") == "3" })
 	write(t, c.Path, files{"tr/fr.json": `{"four": "Quatre"}`})
-	x.wait(func() bool { return x.find("count-all").Text == "4" })
+	x.wait(func() bool { return x.count("All keys") == "4" })
 }
 
 func TestNotWatched(t *testing.T) {
@@ -225,7 +228,7 @@ func TestNotWatched(t *testing.T) {
 	x.waitOn("watching")
 	write(t, c.Path, files{"b.go": "package a\n\nimport \"github.com/halsten-dev/lokyn\"\n\nfunc g() { lokyn.L(\"three\") }\n"})
 	x.click("rescan")
-	x.wait(func() bool { return x.find("count-all").Text == "3" })
+	x.wait(func() bool { return x.count("All keys") == "3" })
 	if !x.on("watching") {
 		t.Error("the notice did not last")
 	}

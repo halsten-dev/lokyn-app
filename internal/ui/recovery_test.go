@@ -16,7 +16,7 @@ func TestRestoreDraft(t *testing.T) {
 	if x.ui.Focused() != "restore" {
 		t.Errorf("focus on %q", x.ui.Focused())
 	}
-	if x.on("count-all") {
+	if x.on(searchField) {
 		t.Error("the project can be used before the decision")
 	}
 	if x.sees("files have changed") {
@@ -26,7 +26,7 @@ func TestRestoreDraft(t *testing.T) {
 	x.waitText("files have changed")
 
 	x.click("restore")
-	x.waitOn("count-all")
+	x.waitOn(searchField)
 	if x.on("restore") || !a.current().ws.Dirty() {
 		t.Error("the edits are not restored")
 	}
@@ -55,7 +55,7 @@ func TestDiscardDraft(t *testing.T) {
 	x.click("discard")
 	x.waitOn("discard-confirm")
 	x.click("discard-confirm")
-	x.waitOn("count-all")
+	x.waitOn(searchField)
 	if _, pending := a.current().ws.Draft(); pending || a.current().ws.Dirty() {
 		t.Error("the draft is still there")
 	}
@@ -74,7 +74,7 @@ func TestRestoreTellsWhatIsLeftOut(t *testing.T) {
 	_, x := start(t, c)
 	x.waitOn("restore")
 	x.click("restore")
-	x.waitOn("count-all")
+	x.waitOn(searchField)
 	x.waitText(`The removal of the key "old"`)
 }
 
@@ -91,7 +91,7 @@ func TestRestoreRefused(t *testing.T) {
 	x.waitOn("restore")
 	x.click("restore")
 	x.waitText(`"fr"`)
-	if !x.on("restore") || x.on("count-all") {
+	if !x.on("restore") || x.on(searchField) {
 		t.Error("the question is gone without an answer")
 	}
 }
