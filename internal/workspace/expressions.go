@@ -2,6 +2,9 @@ package workspace
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -33,9 +36,14 @@ type Snippet struct {
 type ExpressionDetail struct {
 	ExpressionRow
 	Scope string
-	// Fingerprint identifies the code that this describes, for Link, Ignore and
-	// Reset: after a scan, Var can be the ID of another expression.
-	Fingerprint string
+	// Token stands for everything here that a decision is based on, for Link, Ignore
+	// and Reset: the code, the type, the stored list and the status. After a scan, Var
+	// can be the ID of another expression.
+	Token string
+	// Code stands for the code alone, as the user sees it. Lines that only moved do not
+	// change it. The fingerprint would not do: it cannot tell some expressions apart that
+	// look different.
+	Code string
 	// Keys holds the linked keys. Those of an ignored expression are inactive.
 	Keys engine.Keys
 	// Ignored means that the last decision was to ignore it. If the status is to
@@ -173,21 +181,40 @@ func (w *Workspace) Expression(v engine.Var) (ExpressionDetail, bool) {
 	if !ok {
 		return ExpressionDetail{}, false
 	}
+	d := w.shown(found)
+	d.Suggestions = w.suggestions(found)
+	return d, true
+}
+
+// shown returns the detail of an expression without suggestions.
+func (w *Workspace) shown(found engine.DiscoveredVar) ExpressionDetail {
 	d := ExpressionDetail{
 		ExpressionRow: w.expressionRow(found),
 		Scope:         found.Scope,
-		Fingerprint:   engine.Fingerprint(found, w.found.Vars),
-		Keys:          slices.Clone(w.current.links.keys[v]),
-		Ignored:       w.current.links.ignored[v],
-		Recorded:      w.current.links.fingerprints[v] != "",
-		Suggestions:   w.suggestions(found),
+		Keys:          slices.Clone(w.current.links.keys[found.Var]),
+		Ignored:       w.current.links.ignored[found.Var],
+		Recorded:      w.current.links.fingerprints[found.Var] != "",
 	}
+	code := []any{engine.Fingerprint(found, w.found.Vars), found.IsPlural}
 	for _, use := range found.Uses {
 		if source, ok := w.sources[use.File]; ok {
-			d.Snippets = append(d.Snippets, snippet(string(source), use, found.Expression))
+			s := snippet(string(source), use, found.Expression)
+			d.Snippets = append(d.Snippets, s)
+			code = append(code, use.File, use.Plural, use.Line-s.FirstLine, s.Text)
 		}
 	}
-	return d, true
+	d.Code = digest(code...)
+	d.Token = digest(d.Code, d.Keys, d.Status, d.Ignored, d.Recorded)
+	return d
+}
+
+// digest returns a short text that differs if one of the parts does.
+func digest(parts ...any) string {
+	h := sha256.New()
+	for _, part := range parts {
+		fmt.Fprintf(h, "%#v\n", part) // Quoted, so that no text can run into the next.
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // snippetMargin is how many lines a snippet shows before and after the use.

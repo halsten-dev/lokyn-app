@@ -207,7 +207,7 @@ func lockedText(v projectView) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf(lokyn.P("Unused keys cannot be removed before %d expressions are decided, because these may stand for them.", n), n)
+	return fmt.Sprintf(lokyn.P("Unused keys cannot be removed while %d expressions are undecided, because these may stand for them.", n), n)
 }
 
 // enterExpressions moves the focus from the search field to the list.
@@ -227,6 +227,7 @@ func (a *App) enterExpressions(s *session) {
 
 // editLinks goes from the list to the field that adds keys.
 func (a *App) editLinks() {
+	a.held(fluidui.KeyEnter) // Mostly it was that, which must not go on in the field.
 	a.post(func(ui *fluidui.UI) {
 		a.showExpression(ui)
 		a.post(func(ui *fluidui.UI) { ui.FocusWidget(addKeyInput) }) // Once it is on the page.
@@ -255,9 +256,9 @@ func (a *App) nextExpression() {
 		}
 	}
 	if next = cmp.Or(next, first); next == nil {
-		text := lokyn.L("No other expression needs a decision.")
+		text := lokyn.L("No other expression is undecided.")
 		if a.view.Get().Counts.Expressions > 0 && a.search.Get() != "" {
-			text = lokyn.L("No other expression that matches your search needs a decision.")
+			text = lokyn.L("No other expression that matches your search is undecided.")
 		}
 		a.info.Set(text)
 		return

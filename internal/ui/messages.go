@@ -47,7 +47,7 @@ var known = []struct {
 		return lokyn.L("Some earlier edits do not fit the project any more and were left out. Look at them and repeat them if you still need them.")
 	}},
 	{workspace.ErrLocked, func() string {
-		return lokyn.L("Unused keys cannot be removed now, because the code may still need them. First decide on the open expressions and correct the files that cannot be read.")
+		return lokyn.L("Unused keys cannot be removed now, because the code may still need them. First confirm a list for the undecided expressions, or ignore them, and correct the files that cannot be read.")
 	}},
 	{workspace.ErrKeyExists, func() string { return lokyn.L("This key exists already. Choose another name.") }},
 	{workspace.ErrKeyEmpty, func() string { return lokyn.L("The key is empty. Enter a text.") }},
@@ -59,7 +59,7 @@ var known = []struct {
 		return lokyn.L("This expression is not in the code any more. Choose another one from the list.")
 	}},
 	{workspace.ErrExpressionChanged, func() string {
-		return lokyn.L("The code of this expression has changed. Look at it again and then confirm.")
+		return lokyn.L("This expression has changed since it was shown, so nothing was decided. Look at it again and then decide.")
 	}},
 	{workspace.ErrKeyType, func() string {
 		return lokyn.L("One is singular and the other plural. Choose another key or change its type.")

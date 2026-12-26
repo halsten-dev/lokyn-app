@@ -124,8 +124,7 @@ func (x *harness) add(keys ...string) {
 // press clicks a control, after scrolling to it.
 func (x *harness) press(id string) {
 	x.t.Helper()
-	x.ui.FocusWidget(id)
-	x.settle()
+	x.scrollTo(id)
 	x.click(id)
 }
 
@@ -155,7 +154,7 @@ func (a *App) link(t *testing.T, text string, keys ...engine.Key) {
 	for _, r := range a.current().ws.Expressions("") {
 		if r.Expression == text {
 			d, _ := a.current().ws.Expression(r.Var)
-			must(t, a.current().ws.Link(r.Var, d.Fingerprint, keys))
+			must(t, a.current().ws.Link(r.Var, d.Token, keys))
 			return
 		}
 	}
@@ -176,7 +175,7 @@ func TestExpressionDetail(t *testing.T) {
 	}
 	a.link(t, "status", "k", "new one")
 	x.choose("status")
-	x.waitLinked(a, "k: new, has no texts in the files yet", "new one: will be created")
+	x.waitLinked(a, "k: new, has no texts in the files yet", "new one: will be created at the next export")
 	if got := x.find("expression-places").Text; !strings.Contains(got, "src/a.go") || !strings.Contains(got, "2 times") ||
 		!strings.Contains(got, "in ") || !strings.Contains(got, "singular") {
 		t.Errorf("places %q", got)
@@ -232,7 +231,7 @@ func TestExpressionEditNeedsConfirm(t *testing.T) {
 	x.waitList("status: Linked")
 	a.requireStored(t, "status", `linked ["open" "closed"]`)
 	x.wait(func() bool { return x.ui.Focused() == nextExpressionButton })
-	if x.canConfirm() || x.on("links-cancel") || x.on("locked") {
+	if x.canConfirm() || !x.find("links-cancel").Disabled || x.on("locked") {
 		t.Error("there is still something to confirm")
 	}
 
@@ -266,7 +265,7 @@ func TestExpressionNewKey(t *testing.T) {
 	a, x := expressions(t, choice)
 	x.choose("status")
 	x.add("Save al")
-	x.waitLinked(a, "Save al: will be created", "similar Save all")
+	x.waitLinked(a, "Save al: will be created at the next export", "similar Save all")
 	if !x.canConfirm() {
 		t.Error("a new key cannot be linked")
 	}
@@ -279,7 +278,7 @@ func TestExpressionConflict(t *testing.T) {
 	a, x := expressions(t, choice)
 	x.choose("status")
 	x.add("fresh", "items")
-	x.waitLinked(a, "fresh: will be created", "items: does not fit: plural")
+	x.waitLinked(a, "fresh: will be created at the next export", "items: does not fit: plural")
 	if x.canConfirm() || !x.sees(`"items": This key is plural`) {
 		t.Error("a key of the other type can be confirmed, or nothing says why not")
 	}
@@ -365,7 +364,7 @@ func TestExpressionPaste(t *testing.T) {
 	x.choose("status")
 	x.add("closed")
 	x.key("v", ctrl)
-	x.waitLinked(a, "closed: exists", "open: exists", "Hello, world; how are you?: will be created")
+	x.waitLinked(a, "closed: exists", "open: exists", "Hello, world; how are you?: will be created at the next export")
 	if !x.sees("2 keys were added") {
 		t.Error("the result is not told")
 	}
@@ -417,7 +416,7 @@ func TestExpressionSuggestions(t *testing.T) {
 		t.Error("a suggestion was applied by itself")
 	}
 	x.press("suggestion-0-use")
-	x.waitLinked(a, "open: will be created", "closed: will be created")
+	x.waitLinked(a, "open: will be created at the next export", "closed: will be created at the next export")
 	a.requireStored(t, "x", `unresolved []`)
 	x.press(confirmButton)
 	x.waitList("x: Linked")
@@ -529,7 +528,7 @@ func TestExpressionChangesDuringEdit(t *testing.T) {
 	}
 	x.typeText("sed")
 	x.key(fluidui.KeyEnter, plain)
-	x.waitLinked(a, "open: exists", "neu: will be created", "closed: exists")
+	x.waitLinked(a, "open: exists", "neu: will be created at the next export", "closed: exists")
 	x.press(confirmButton)
 	x.waitList("status: Linked")
 	if x.on("expression-notice") {
@@ -554,7 +553,7 @@ func TestExpressionConfirmOutdated(t *testing.T) {
 		want         string
 		rows         []string
 	}{
-		"changed": {strings.Replace(choice["a.go"], "lokyn.L(status)", "lokyn.L(status)\n\t"+loop, 1), "has changed in the meantime",
+		"changed": {strings.Replace(choice["a.go"], "lokyn.L(status)", "lokyn.L(status)\n\t"+loop, 1), "The code shown here is different now",
 			`unresolved []`, []string{"open: exists"}},
 		"gone": {calls(`lokyn.L("open")`), "not in the code any more", "gone", []string{"open: "}},
 	} {
@@ -571,7 +570,7 @@ func TestExpressionConfirmOutdated(t *testing.T) {
 			x.waitText(c.notice)
 			x.waitLinked(a, c.rows...)
 			if name == "gone" {
-				if x.on(confirmButton) {
+				if x.canConfirm() {
 					t.Error("there is nothing to confirm")
 				}
 				x.waitList("status: Unconfirmed changes")
@@ -611,7 +610,7 @@ func TestExpressionGoneStaysReadable(t *testing.T) {
 const two = `y := x`
 
 func twoExpressions() files {
-	return files{"a.go": calls(`lokyn.L("open")`, `lokyn.L("closed")`, two, `lokyn.L(x)`, `lokyn.L(y)`)}
+	return files{"a.go": calls(`lokyn.L("open")`, `lokyn.L("closed")`, two, `lokyn.L(x)`, `// 1`, `// 2`, `// 3`, `lokyn.L(y)`)}
 }
 
 func TestExpressionEditsAreKept(t *testing.T) {
@@ -637,8 +636,9 @@ func TestExpressionEditsAreKept(t *testing.T) {
 	}
 	// The code changes while another expression is shown.
 	x.choose("y")
+	before := a.links.code.Text()
 	a.rewrite(t, files{"a.go": strings.Replace(twoExpressions()["a.go"], "lokyn.L(x)", "lokyn.L(x)\n\tfor range 3 { lokyn.L(x) }", 1)})
-	x.wait(func() bool { return strings.Contains(a.links.code.Text(), "for range 3") })
+	x.wait(func() bool { return a.links.code.Text() != before })
 	if x.on("expression-notice") {
 		t.Error("the notice is for the other expression")
 	}
@@ -722,7 +722,7 @@ func TestExpressionByKeyboard(t *testing.T) {
 	x.key(fluidui.KeyEnter, plain)
 	x.typeText("extra")
 	x.key(fluidui.KeyEnter, plain)
-	x.waitLinked(a, "open: new, has no texts in the files yet", "extra: will be created")
+	x.waitLinked(a, "open: new, has no texts in the files yet", "extra: will be created at the next export")
 	tab := func(to string) {
 		t.Helper()
 		for range 30 {
@@ -744,7 +744,7 @@ func TestExpressionByKeyboard(t *testing.T) {
 	x.key(fluidui.KeyEnter, ctrl)
 	x.wait(func() bool { return x.find("expression-title").Text == "y" && x.ui.Focused() == addKeyInput })
 	x.key(fluidui.KeyEnter, ctrl)
-	x.waitText("No other expression needs a decision")
+	x.waitText("No other expression is undecided")
 	x.key("t", ctrl) // The key view is not shown, so there is nothing to translate.
 	x.waitText("First select a key")
 }
@@ -853,6 +853,7 @@ func TestExpressionInASmallWindow(t *testing.T) {
 	write(t, c.Path, files{"a.go": calls(`lokyn.L("open")`, `lokyn.L(x)`)})
 	a := New(c)
 	x := mount(t, 480, 400, a.Content())
+	x.clock(a)
 	t.Cleanup(func() { _ = a.Leave() })
 	a.Attach(x.ui)
 	x.waitOn("project-name")
@@ -930,7 +931,7 @@ func TestExpressionDeleteKeepsFocus(t *testing.T) {
 				x.ui.Viewport.H = height
 				x.choose("status")
 				x.add("open", "closed", "aaa", "bbb")
-				x.waitLinked(a, "open: exists", "closed: exists", "aaa: will be created", "bbb: will be created")
+				x.waitLinked(a, "open: exists", "closed: exists", "aaa: will be created at the next export", "bbb: will be created at the next export")
 				a.links.chosen.Set(a.links.rows.Get()[at]) // As the arrow keys do.
 				x.settle()
 				a.focusRow(linkListID, at)

@@ -29,7 +29,7 @@ type linkEdit struct {
 	// shown is the expression as the user last saw it, and changed that its code is not
 	// the one that they began with.
 	shown   workspace.ExpressionDetail
-	changed bool
+	changed whatChanged
 }
 
 // linkRow is a row in the list of keys: a key, or below it an existing key that can be
@@ -88,6 +88,9 @@ func (a *App) change(keys engine.Keys, typed string) {
 	if d.mode != inCode {
 		return
 	}
+	if strings.TrimSpace(typed) == "" {
+		typed = ""
+	}
 	if typed == "" && sameKeys(keys, d.stored) {
 		delete(d.edits, d.shown)
 	} else {
@@ -95,6 +98,43 @@ func (a *App) change(keys engine.Keys, typed string) {
 	}
 	d.typed.Set(typed)
 	a.publishEdits()
+}
+
+// shownStays returns a function that tells whether the same is still on screen: the
+// expression, its code and its stored list.
+func (a *App) shownStays() func() bool {
+	d := &a.links
+	session, shown, token := d.session, d.shown, d.detail.Token
+	return func() bool {
+		return session != nil && a.current() == session && d.session == session && d.shown == shown && d.detail.Token == token
+	}
+}
+
+// aboutShown makes a handler that runs do on the UI thread a moment later, unless something
+// else is on screen by then: do is about what the user saw.
+func (a *App) aboutShown(do func(ui *fluidui.UI)) func() {
+	return func() {
+		same := a.shownStays()
+		a.post(func(ui *fluidui.UI) {
+			if same() {
+				do(ui)
+			}
+		})
+	}
+}
+
+// dropEqualEdits forgets the edits that are what is stored by now, for example after an undo.
+func (a *App) dropEqualEdits() {
+	d, dropped := &a.links, false
+	for v, e := range d.edits {
+		if now, ok := d.session.ws.Expression(v); ok && e.typed == "" && sameKeys(e.keys, now.Keys) {
+			delete(d.edits, v)
+			dropped = true
+		}
+	}
+	if dropped {
+		a.publishEdits()
+	}
 }
 
 func sameKeys(a, b engine.Keys) bool {
@@ -240,6 +280,8 @@ func (a *App) showLinks(ui *fluidui.UI) {
 
 	why, can := "", false
 	switch status := d.detail.Status; {
+	case fixed && d.typedText() != "":
+		why = fmt.Sprintf(lokyn.L(`You had typed "%s", but not added it.`), d.typedText())
 	case fixed:
 	case d.typedText() != "":
 		why = fmt.Sprintf(lokyn.L(`"%s" is in the field, but not in the list yet. Add it, or clear the field.`), d.typedText())
@@ -261,17 +303,8 @@ func (a *App) showLinks(ui *fluidui.UI) {
 	d.why.Set(why)
 	a.enableConfirm(ui, can)
 	// Both would leave the user's changes in the dark.
-	d.canIgnore.Set(!fixed && !edited)
-	d.canReset.Set(!fixed && !edited)
-	d.hasAny.Set(d.detail.Status != engine.VariableUnresolved)
-	switch {
-	case fixed || d.detail.Status == engine.VariableIgnored:
-		d.ignoreLabel.Set("")
-	case d.detail.Status == engine.VariableReview && d.detail.Ignored:
-		d.ignoreLabel.Set(lokyn.L("Ignore again"))
-	default:
-		d.ignoreLabel.Set(lokyn.L("Ignore"))
-	}
+	d.canIgnore.Set(!fixed && !edited && d.detail.Status != engine.VariableIgnored)
+	d.canReset.Set(!fixed && !edited && d.detail.Status != engine.VariableUnresolved)
 }
 
 // enableConfirm keeps the focus on the button if it is only disabled for a moment.
@@ -297,16 +330,16 @@ func (a *App) confirmLinks() {
 		if !d.checks.current(a) {
 			// The project has changed since the keys were checked. What the user saw
 			// counts only if it is still the same.
-			code, rows := d.detail.Fingerprint, d.rows.Get()
+			token, rows := d.detail.Token, d.rows.Get()
 			a.showExpression(ui)
-			if d.mode != inCode || d.detail.Fingerprint != code || !slices.Equal(rows, d.rows.Get()) {
-				return false, nil
+			if d.mode != inCode || d.detail.Token != token || !slices.Equal(rows, d.rows.Get()) {
+				return false, workspace.ErrExpressionChanged
 			}
 		}
 		if !d.canConfirm.Get() {
 			return false, nil
 		}
-		return true, d.session.ws.Link(d.shown, d.detail.Fingerprint, slices.Clone(d.keys()))
+		return true, d.session.ws.Link(d.shown, d.detail.Token, slices.Clone(d.keys()))
 	}, lokyn.L("The list is confirmed."))
 }
 
@@ -315,7 +348,7 @@ func (a *App) ignoreExpression() {
 		if d.isEdited() {
 			return false, nil
 		}
-		return true, d.session.ws.Ignore(d.shown, d.detail.Fingerprint)
+		return true, d.session.ws.Ignore(d.shown, d.detail.Token)
 	}, lokyn.L("The expression is ignored."))
 }
 
@@ -324,7 +357,7 @@ func (a *App) resetExpression() {
 		if d.isEdited() {
 			return false, nil
 		}
-		return true, d.session.ws.Reset(d.shown, d.detail.Fingerprint)
+		return true, d.session.ws.Reset(d.shown, d.detail.Token)
 	}, lokyn.L("The decision was reset."))
 }
 
@@ -333,7 +366,7 @@ func (a *App) resetExpression() {
 // decide reports whether there was anything to decide.
 func (a *App) decideShown(decide func(*fluidui.UI, *linkEditor) (bool, error), done string) {
 	d, ui := &a.links, a.ui.Load()
-	if ui == nil || d.mode != inCode || d.session == nil || d.session != a.current() {
+	if ui == nil || d.mode != inCode || d.session == nil || d.session != a.current() || !d.isDrawn() {
 		return
 	}
 	a.problem.Set("")
@@ -341,7 +374,12 @@ func (a *App) decideShown(decide func(*fluidui.UI, *linkEditor) (bool, error), d
 	if err != nil {
 		a.showExpression(ui)
 		if errors.Is(err, workspace.ErrExpressionChanged) || errors.Is(err, workspace.ErrUnknownExpression) {
-			ui.Announce(d.notice.Get())
+			text := d.notice.Get()
+			if text == "" {
+				text = lokyn.L("This was changed in the meantime, so nothing was decided. Look at it, then decide again.")
+				d.hint.Set(text)
+			}
+			ui.Announce(text)
 		} else {
 			a.fail(err)
 		}
@@ -351,7 +389,7 @@ func (a *App) decideShown(decide func(*fluidui.UI, *linkEditor) (bool, error), d
 		return
 	}
 	delete(d.edits, d.shown)
-	d.changed = false
+	d.changed = nothingChanged
 	a.publishEdits()
 	a.showExpression(ui)
 	d.checks.focused = false
@@ -362,7 +400,7 @@ func (a *App) decideShown(decide func(*fluidui.UI, *linkEditor) (bool, error), d
 
 // discardLinks gives up what the user has not confirmed.
 func (a *App) discardLinks() {
-	a.post(func(ui *fluidui.UI) {
+	a.aboutShown(func(ui *fluidui.UI) {
 		d := &a.links
 		if d.edit() == nil {
 			return
@@ -378,12 +416,16 @@ func (a *App) discardLinks() {
 		a.showExpression(ui)
 		a.typeKey("")
 		a.post(func(ui *fluidui.UI) { ui.RestoreFocus(addKeyInput) })
-	})
+	})()
 }
 
 func (a *App) deleteStoredList() {
 	d := &a.links
 	if d.mode != storedList || d.session == nil {
+		return
+	}
+	if now, ok := d.inactive(d.shown); !ok || !slices.Equal(now.Keys, d.stored) {
+		a.post(a.showExpression) // It is another list by now.
 		return
 	}
 	if err := d.session.ws.DeleteInactiveLink(d.shown); err != nil {
@@ -396,8 +438,8 @@ func (a *App) linkList() fluidui.Element {
 	list := fluidui.List(d.rows, a.linkRowElement).ID(linkListID).Key(linkRow.ID).Select(d.chosen).
 		AccessibleName(lokyn.L("Keys it can stand for"))
 	list = onRowKey(list, fluidui.KeyDelete, func(_ *fluidui.UI, row int) {
-		if rows := d.rows.Get(); row < len(rows) && !rows[row].IsSimilar && !rows[row].Fixed {
-			a.post(func(ui *fluidui.UI) { a.removeKey(ui, rows[row].Key) })
+		if rows := d.rows.Get(); !a.held(fluidui.KeyDelete) && row < len(rows) && !rows[row].IsSimilar && !rows[row].Fixed {
+			a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, rows[row].Key) })()
 		}
 	})
 	fit := func(ui *fluidui.UI, w *fluidui.Widget) {
@@ -431,8 +473,8 @@ func (a *App) linkRowElement(r linkRow) fluidui.Element {
 				name,
 				fluidui.Text(lokyn.L("similar, exists already")).Muted().FontSize(12).Truncate(),
 			).Gap(1).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)),
-			fluidui.Button(lokyn.L("Use instead")).ID("use").Variant(fluidui.Outline).Small().NoShrink().
-				OnClick(func() { a.post(func(ui *fluidui.UI) { a.removeKey(ui, r.Key, r.Similar) }) }),
+			a.once(fluidui.Button(lokyn.L("Use instead")).ID("use").Variant(fluidui.Outline).Small().NoShrink().
+				OnClick(a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, r.Key, r.Similar) }))),
 		).Gap(8).Align(fluidui.AlignCenter).Padding(2, 0, 2, 16)
 	}
 	icon, ink, tone := lucide.Check, fluidui.ColorMutedForeground, fluidui.ToneMuted
@@ -453,11 +495,11 @@ func (a *App) linkRowElement(r linkRow) fluidui.Element {
 		fluidui.FlexColumn(words...).Gap(1).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)),
 	}
 	if r.Exists {
-		parts = append(parts, iconButton("open", lucide.ArrowUpRight, lokyn.L("Show its texts"), "", func() { a.reveal(r.Key) }))
+		parts = append(parts, a.once(iconButton("open", lucide.ArrowUpRight, lokyn.L("Show its texts"), "", func() { a.reveal(r.Key) })))
 	}
 	if !r.Fixed {
-		parts = append(parts, iconButton("remove", lucide.X, lokyn.L("Take out of the list"), "",
-			func() { a.post(func(ui *fluidui.UI) { a.removeKey(ui, r.Key) }) }))
+		parts = append(parts, a.once(iconButton("remove", lucide.X, lokyn.L("Take out of the list"), "",
+			a.aboutShown(func(ui *fluidui.UI) { a.removeKey(ui, r.Key) }))))
 	}
 	return fluidui.FlexRow(parts...).Gap(8).Align(fluidui.AlignCenter).Padding(2, 0, 2, 0)
 }

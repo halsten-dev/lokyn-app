@@ -16,8 +16,9 @@ import (
 
 // harness is a UI laid out as a window would lay it out, with no window.
 type harness struct {
-	t  *testing.T
-	ui *fluidui.UI
+	t   *testing.T
+	ui  *fluidui.UI
+	now time.Time
 }
 
 func mount(t *testing.T, w, h int, content fluidui.Element) *harness {
@@ -34,10 +35,13 @@ func mount(t *testing.T, w, h int, content fluidui.Element) *harness {
 	if err := ui.AddTree(content); err != nil {
 		t.Fatal(err)
 	}
-	x := &harness{t, ui}
+	x := &harness{t, ui, time.Unix(0, 0)}
 	x.settle()
 	return x
 }
+
+// clock gives the app the time of the window, in which settle takes seconds.
+func (x *harness) clock(a *App) { a.now = func() time.Time { return x.now } }
 
 // settle applies posted work and property changes, lays out and finishes animations.
 func (x *harness) settle() {
@@ -48,6 +52,7 @@ func (x *harness) settle() {
 			x.t.Fatal(err)
 		}
 		x.ui.Update(time.Second)
+		x.now = x.now.Add(time.Second)
 	}
 }
 
@@ -190,6 +195,7 @@ func start(t *testing.T, c Config, prepare ...func(*App)) (*App, *harness) {
 		f(a)
 	}
 	x := mount(t, 960, 640, a.Content())
+	x.clock(a)
 	t.Cleanup(func() { _ = a.Leave() })
 	a.Attach(x.ui)
 	x.settle()

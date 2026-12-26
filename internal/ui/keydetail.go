@@ -17,7 +17,9 @@ type keyDetail struct {
 	languages []*languageView
 	building  bool        // The focus leaves a field for a moment, not by the user.
 	last      engine.Lang // The language of the field that had the focus last.
-	composing bool        // An input method shows text in a field that is not in it yet.
+	// makeSingular is what the question is about, also if another key is shown by then.
+	makeSingular func() error
+	composing    bool // An input method shows text in a field that is not in it yet.
 
 	shown, isProblem, keyIsText *fluidui.Property[bool]
 	title, state, problem, uses *fluidui.Property[string]
@@ -155,7 +157,9 @@ func (a *App) setPlural(plural bool) {
 	if d.session == nil || !d.key.On {
 		return
 	}
-	if !plural && !a.askSingular.Get() && d.session.ws.PluralTextLost(d.key.Key) {
+	if !plural && d.session.ws.PluralTextLost(d.key.Key) {
+		s, key := d.session, d.key.Key
+		d.makeSingular = func() error { return s.ws.SetPlural(key, false) }
 		a.askSingular.Set(true)
 		return
 	}
@@ -169,8 +173,9 @@ func (a *App) singularDialog() fluidui.Element {
 		fluidui.Button(lokyn.L("Cancel")).ID("singular-cancel").Variant(fluidui.Outline).CloseTarget("singular-ask"),
 		fluidui.Button(lokyn.L("Make singular")).ID("singular-confirm").Variant(fluidui.Destructive).CloseTarget("singular-ask").
 			OnClick(func() {
-				if s := a.detail.session; s != nil && a.detail.key.On {
-					if err := s.ws.SetPlural(a.detail.key.Key, false); err != nil {
+				if do := a.detail.makeSingular; do != nil {
+					a.detail.makeSingular = nil
+					if err := do(); err != nil {
 						a.fail(err)
 					}
 				}

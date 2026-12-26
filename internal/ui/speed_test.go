@@ -18,6 +18,7 @@ func (x *harness) frame() {
 	x.ui.Flush()
 	must(x.t, x.ui.Layout(x.ui.Viewport))
 	x.ui.Update(16 * time.Millisecond)
+	x.now = x.now.Add(16 * time.Millisecond)
 }
 
 // measureSpeed counts the best of some times, so that a busy machine does not matter. The

@@ -24,14 +24,7 @@ func (a *App) showSuggestions(ui *fluidui.UI) {
 	d := &a.links
 	var all []workspace.LinkSuggestion
 	if d.mode == inCode {
-		keys := d.keys()
-		for _, s := range d.detail.Suggestions {
-			// One that is in the list already would only take the room of the list.
-			missing := slices.ContainsFunc(s.Keys, func(key engine.Key) bool { return !slices.Contains(keys, key) })
-			if missing || len(s.Keys) == 0 {
-				all = append(all, s)
-			}
-		}
+		all = d.detail.Suggestions
 	}
 	if reflect.DeepEqual(all, d.suggestions) {
 		return
@@ -74,16 +67,25 @@ func (a *App) suggestionElement(id string, s workspace.LinkSuggestion) fluidui.E
 	}
 	var buttons []fluidui.Element
 	if len(keys) > 0 {
-		buttons = append(buttons, fluidui.Button(lokyn.L("Put these keys in the list")).ID(id+"-use").Variant(fluidui.Outline).Small().
-			OnClick(func() { a.post(func(ui *fluidui.UI) { a.useSuggestion(ui, s) }) }))
+		buttons = append(buttons, a.once(fluidui.Button(lokyn.L("Put these keys in the list")).ID(id+"-use").Variant(fluidui.Outline).Small().
+			BindEnabled(fluidui.Computed(d.rows, func(rows []linkRow) bool { return !hasAll(rows, s.Keys) })).
+			OnClick(a.aboutShown(func(ui *fluidui.UI) { a.useSuggestion(ui, s) }))))
 	}
 	if s.Ignored {
-		buttons = append(buttons, fluidui.Button(lokyn.L("Ignore this one too")).ID(id+"-ignore").Variant(fluidui.Outline).Small().
-			BindEnabled(d.canIgnore).OnClick(a.ignoreExpression))
+		buttons = append(buttons, a.once(fluidui.Button(lokyn.L("Ignore this one too")).ID(id+"-ignore").Variant(fluidui.Outline).Small().
+			BindEnabled(d.canIgnore).OnClick(a.ignoreExpression)))
 	}
 	parts = append(parts, fluidui.FlexRow(buttons...).Gap(8).Wrap())
 	return fluidui.FlexColumn(parts...).ID(id).Gap(8).Padding(10, 12, 10, 12).Fluid().NoShrink().
 		Border(1, fluidui.Solid(fluidui.ColorBorder)).Radius(8)
+}
+
+// hasAll tells whether all these keys are in the list. The suggestion stays on the page then,
+// since something else would take its place.
+func hasAll(rows []linkRow, keys engine.Keys) bool {
+	return !slices.ContainsFunc(keys, func(key engine.Key) bool {
+		return !slices.ContainsFunc(rows, func(r linkRow) bool { return r.Key == key && !r.IsSimilar })
+	})
 }
 
 // suggestionSource names where an earlier decision comes from.

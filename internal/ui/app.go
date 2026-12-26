@@ -90,6 +90,7 @@ type App struct {
 	links               linkEditor                // Belongs to the UI thread, except its properties.
 	unconfirmed         *fluidui.Property[unconfirmedLists]
 	version             atomic.Int64 // Counts the changes of the open project.
+	lastInput           lastInput
 
 	picking atomic.Bool
 	saving  sync.Mutex // Held while the settings are written. Taken before mu.
@@ -118,6 +119,7 @@ type App struct {
 	// checkTime is how long the UI thread may check keys before the rest goes to the
 	// background.
 	checkTime time.Duration
+	now       func() time.Time
 }
 
 func New(c Config) *App {
@@ -161,6 +163,7 @@ func New(c Config) *App {
 		closed:        func(string) {},
 		checkLink:     checkLink,
 		checkTime:     8 * time.Millisecond,
+		now:           time.Now,
 	}
 	show := func() {
 		if s := a.current(); s != nil {

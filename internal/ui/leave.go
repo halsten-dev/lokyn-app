@@ -227,8 +227,9 @@ func (a *App) leaveNotice() fluidui.Element {
 	return fluidui.FlexColumn(
 		fluidui.Text("").ID("leave-text").BindText(a.leaveProblem).Tone(fluidui.ToneDestructive).FontSize(14),
 		fluidui.FlexRow(
-			fluidui.Button(lokyn.L("Stay")).ID("leave-stay").Variant(fluidui.Outline).Small().OnClick(a.stay),
-			fluidui.Button(lokyn.L("Leave anyway")).ID("leave-anyway").Variant(fluidui.Destructive).Small().OnClick(a.leaveAnyway),
+			// The answer to one question can bring up the next one in the same place.
+			a.once(fluidui.Button(lokyn.L("Stay")).ID("leave-stay").Variant(fluidui.Outline).Small().OnClick(a.stay)),
+			a.once(fluidui.Button(lokyn.L("Leave anyway")).ID("leave-anyway").Variant(fluidui.Destructive).Small().OnClick(a.leaveAnyway)),
 		).Gap(8),
 	).ID("leave").Gap(10).Padding(10, 12, 10, 12).NoShrink().
 		Background(fluidui.Solid(fluidui.ColorMuted)).Radius(8).Margin(16, 24, 0, 24).

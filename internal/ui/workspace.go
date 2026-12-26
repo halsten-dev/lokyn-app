@@ -18,6 +18,7 @@ const (
 	filterPanel  = "filter-panel"
 	filterSelect = "filter-select"
 	listPanel    = "list-panel"
+	panels       = "panels"
 	searchField  = "search"
 
 	translateLarge = "translate-missing"
@@ -146,7 +147,7 @@ func (a *App) workspacePage() fluidui.Element {
 				).Gap(16).Grow(1).Basis(fluidui.Px(0)).
 					MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100)).BindVisible(list),
 				a.laterPanel().BindVisible(later),
-			).Gap(16).Fluid().Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(minPageHeight)),
+			).ID(panels).Gap(16).Fluid().Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(minPageHeight)),
 		).Gap(12).Fluid().Grow(1).BindVisible(a.decided()),
 	).Gap(12).Padding(16, 16, 16, 16).Fluid().MinHeight(fluidui.Percent(100))).Fill().WithBeforeLayout(a.fitPanels)
 }
@@ -174,9 +175,12 @@ func (a *App) fitPanels(ui *fluidui.UI, _ *fluidui.Widget) {
 	if narrow {
 		part = 0.41
 	}
+	height := float64(minPageHeight)
 	if a.filter.Get() == filterExpressions { // The code needs the room more.
 		part -= 0.05
+		height = 420 // For the buttons, which do not scroll with the rest.
 	}
+	set(panels, func(w *fluidui.Widget) { w.Flex.MinHeight = fluidui.Px(height) })
 	set(listPanel, func(w *fluidui.Widget) { w.Flex.Width = fluidui.Px(min(width*part, 380)) })
 }
 
@@ -246,7 +250,9 @@ func (a *App) onKey(ui *fluidui.UI, key fluidui.Key, mods fluidui.Modifiers) boo
 			return true
 		}
 		if ui.Focused() == addKeyInput && key == fluidui.KeyEnter { // Its choices are closed.
-			a.addTyped()
+			if !a.held(key) {
+				a.addTyped()
+			}
 			return true
 		}
 		return false

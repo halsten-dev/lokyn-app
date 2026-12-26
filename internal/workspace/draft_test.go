@@ -440,7 +440,7 @@ func TestDiscardedDraftStaysAway(t *testing.T) {
 	write(t, root, files{"a.go": source(calls("a"))})
 	rescan(t, w)
 	if w.current.links == links {
-		t.Fatal("the scan dropped no fingerprint")
+		t.Fatal("the scan dropped no token")
 	}
 	flush(t, w)
 	requireDraft(t, w, false)

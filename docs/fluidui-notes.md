@@ -436,3 +436,13 @@ frames, so what a short goroutine sets is in it.
   Ctrl+V in `UI.OnKey` and use `ReadClipboardText`. `UI.Clipboard` is nil in a test.
 - Scrolling by key is animated. A test without a window has to call `StepScroll`.
 - `Draw` does not paint the background: `Renderer.Fill` it first for a picture in a test.
+- A widget with `OnPointer` or `OnKey` becomes a stop for the Tab key and takes the focus on
+  a click, also a plain `FlexColumn`. Put them on controls that take the focus anyway.
+- `OnPointer` returning true for a press and its release drops the click. There is no click
+  count: a double click is two clicks, and the second one goes to whatever is there by then.
+- A held key is not marked as such. The window drops repetitions of Enter and Space, but not
+  those of Delete: the first after 400 ms, then 30 per second.
+- "Paste" in a native menu arrives in `UI.OnKey` as V with Meta, on Linux too. The paste of
+  an assistive tool does not arrive there, only as a changed text (`OnQueryChange`).
+- A handler that calls `Post` runs later than the click, and a selected `Property` changes at
+  once. So note in the handler what is on screen, and compare before acting on it.

@@ -103,8 +103,8 @@ func (a *App) translateSelected() {
 		return
 	}
 	s, ok := a.canTranslate()
-	if !ok {
-		return
+	if !ok || a.detail.session != s || a.detail.key != chosen {
+		return // The key was selected just now, and the user does not see its texts yet.
 	}
 	start := func(replace bool) {
 		a.translate(s, func(ctx context.Context) (workspace.TranslateResult, error) {

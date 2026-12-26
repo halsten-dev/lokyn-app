@@ -40,9 +40,10 @@ type InactiveLink struct {
 	Ignored                 bool
 }
 
-// Link records that v stands for keys. shown is the Fingerprint of the detail that
-// the user decided on: if a scan has found other code since, nothing changes and the
-// error is ErrExpressionChanged. Keys of the other type are refused with ErrKeyType.
+// Link records that v stands for keys. shown is the Token of the detail that the
+// user decided on: if the code, the list or the status has changed since, nothing
+// happens and the error is ErrExpressionChanged. Keys of the other type are refused with
+// ErrKeyType.
 // If the keys are those of a suggestion for a moved expression, in any order, that
 // decision has moved to v.
 func (w *Workspace) Link(v engine.Var, shown string, keys engine.Keys) error {
@@ -108,7 +109,7 @@ func (w *Workspace) shownExpression(v engine.Var, shown string) (engine.Discover
 	if !ok {
 		return found, fmt.Errorf("expression %s: %w; it may have moved or been removed", v, ErrUnknownExpression)
 	}
-	if engine.Fingerprint(found, w.found.Vars) != shown {
+	if w.shown(found).Token != shown {
 		return found, fmt.Errorf("expression %q in %s: %w; look at it again before deciding", found.Expression, found.File, ErrExpressionChanged)
 	}
 	return found, nil

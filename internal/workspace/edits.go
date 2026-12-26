@@ -18,7 +18,7 @@ var (
 	ErrUnknownKey = errors.New("the key does not exist")
 
 	ErrUnknownExpression = errors.New("the expression is not in the code")
-	ErrExpressionChanged = errors.New("the code of the expression has changed")
+	ErrExpressionChanged = errors.New("the expression has changed since it was shown")
 	ErrKeyType           = errors.New("the key has the other type")
 	ErrNotInactive       = errors.New("the link is not inactive")
 

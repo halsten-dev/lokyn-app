@@ -37,17 +37,17 @@ func expression(t *testing.T, w *Workspace, text string) ExpressionDetail {
 // linkShown links an expression as it is now shown.
 func linkShown(w *Workspace, v engine.Var, keys engine.Keys) error {
 	d, _ := w.Expression(v)
-	return w.Link(v, d.Fingerprint, keys)
+	return w.Link(v, d.Token, keys)
 }
 
 func ignoreShown(w *Workspace, v engine.Var) error {
 	d, _ := w.Expression(v)
-	return w.Ignore(v, d.Fingerprint)
+	return w.Ignore(v, d.Token)
 }
 
 func resetShown(w *Workspace, v engine.Var) error {
 	d, _ := w.Expression(v)
-	return w.Reset(v, d.Fingerprint)
+	return w.Reset(v, d.Token)
 }
 
 func requireLink(t *testing.T, w *Workspace, text string, status engine.VariableStatus, keys ...engine.Key) {
@@ -707,14 +707,14 @@ func TestExpressionChangedSinceShown(t *testing.T) {
 	root := newProject(t, files{"a.go": source(block("x"))})
 	w := open(t, root)
 	d := expression(t, w, "z")
-	if d.Fingerprint == "" {
-		t.Error("no fingerprint")
+	if d.Token == "" {
+		t.Error("no token")
 	}
 	refused := func() {
 		t.Helper()
-		requireError(t, w.Link(d.Var, d.Fingerprint, engine.Keys{"a"}), ErrExpressionChanged)
-		requireError(t, w.Ignore(d.Var, d.Fingerprint), ErrExpressionChanged)
-		requireError(t, w.Reset(d.Var, d.Fingerprint), ErrExpressionChanged)
+		requireError(t, w.Link(d.Var, d.Token, engine.Keys{"a"}), ErrExpressionChanged)
+		requireError(t, w.Ignore(d.Var, d.Token), ErrExpressionChanged)
+		requireError(t, w.Reset(d.Var, d.Token), ErrExpressionChanged)
 	}
 	write(t, root, files{"a.go": source(block("y"), block("x"))})
 	rescan(t, w)
@@ -728,15 +728,15 @@ func TestExpressionChangedSinceShown(t *testing.T) {
 		t.Errorf("detail = %+v", now)
 	}
 
-	// Other code, and moves by line only, change nothing for the user.
+	// Code out of view, and moves by line only, change nothing for the user.
 	d, _ = w.Expression(d.Var)
-	write(t, root, files{"a.go": source("// More.", block("y"), block("x"))})
+	write(t, root, files{"a.go": "// More.\n" + source(block("y"), block("x"))})
 	rescan(t, w)
-	must(t, w.Ignore(d.Var, d.Fingerprint))
+	must(t, w.Ignore(d.Var, d.Token))
 	write(t, root, files{"a.go": source()})
 	rescan(t, w)
-	requireError(t, w.Link(d.Var, d.Fingerprint, engine.Keys{"a"}), ErrUnknownExpression)
-	requireError(t, w.Reset(d.Var, d.Fingerprint), ErrUnknownExpression)
+	requireError(t, w.Link(d.Var, d.Token, engine.Keys{"a"}), ErrUnknownExpression)
+	requireError(t, w.Reset(d.Var, d.Token), ErrUnknownExpression)
 }
 
 // While an expression is to review, its detail tells what was decided before.
@@ -876,5 +876,78 @@ func TestExpressionRedoKeepsEntries(t *testing.T) {
 				t.Errorf("links = %v, dirty %v after undoing everything", got, w.Dirty())
 			}
 		})
+	}
+}
+
+// The fingerprint does not tell everything apart that the user sees (TestStatusKnownLimits
+// in engine). A decision is about what they saw.
+func TestExpressionTokenCoversWhatIsShown(t *testing.T) {
+	loop := func(call string) string { return "for _, s := range a {\n\t\t" + call + "()\n\t\tlokyn.L(s)\n\t}" }
+	field := func(more string) string {
+		return "if x != \"\" {\n\t\tvar m T\n\t\tm.text = \"first\"\n" + more + "\t\tlokyn.L(m.text)\n\t}"
+	}
+	for name, c := range map[string]struct {
+		before, after string
+		same          bool
+	}{
+		"twins change places": {source(loop("alpha"), "x()", "x()", "x()", loop("beta")), source(loop("beta"), "x()", "x()", "x()", loop("alpha")), false},
+		"another value":       {source(field("")), source(field("\t\tif y { m.text = \"third\" }\n")), false},
+		"another line nearby": {source(loop("alpha")), source(loop("gamma")), false},
+		"only moved":          {source(loop("alpha")), "// More.\n\n" + source(loop("alpha")), true},
+		"change further away": {source(loop("alpha"), "x()", "x()", "x()", "x()"), source(loop("alpha"), "x()", "x()", "x()", "y()"), true},
+		"singular to plural":  {source("lokyn.L(x)"), source("lokyn.P(x, 2)"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newProject(t, files{"a.go": c.before})
+			w := open(t, root)
+			v := w.Expressions("")[0].Var
+			d, _ := w.Expression(v)
+			write(t, root, files{"a.go": c.after})
+			rescan(t, w)
+			decisions := map[string]func() error{
+				"link":   func() error { return w.Link(v, d.Token, engine.Keys{"a"}) },
+				"ignore": func() error { return w.Ignore(v, d.Token) },
+				"reset":  func() error { return w.Reset(v, d.Token) },
+			}
+			if c.same {
+				must(t, decisions["link"]())
+				return
+			}
+			for name, decide := range decisions {
+				if err := decide(); !errors.Is(err, ErrExpressionChanged) {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+			if w.CanUndo() || w.Dirty() {
+				t.Error("a refused decision changed something")
+			}
+			if now, _ := w.Expression(v); now.Code == d.Code {
+				t.Error("the code counts as the same")
+			}
+		})
+	}
+}
+
+// The stored list and the status are on screen too.
+func TestExpressionTokenCoversTheDecision(t *testing.T) {
+	w := open(t, newProject(t, files{"a.go": source("lokyn.L(x)")}))
+	first := expression(t, w, "x")
+	must(t, w.Link(first.Var, first.Token, engine.Keys{"a"}))
+	linked := expression(t, w, "x")
+	requireError(t, w.Ignore(first.Var, first.Token), ErrExpressionChanged)
+	must(t, w.Ignore(first.Var, linked.Token))
+	requireError(t, w.Reset(first.Var, linked.Token), ErrExpressionChanged)
+	requireLink(t, w, "x", engine.VariableIgnored, "a")
+	if now := expression(t, w, "x"); now.Code != first.Code {
+		t.Error("the code counts as changed")
+	}
+	w.Undo()
+	must(t, w.Reset(first.Var, linked.Token)) // It is on screen as it was then.
+
+	// The project file still gets the plain fingerprint, which the CLI knows.
+	must(t, linkShown(w, first.Var, engine.Keys{"a"}))
+	found, _ := w.expression(first.Var)
+	if got, want := w.current.links.fingerprints[first.Var], engine.Fingerprint(found, w.found.Vars); got != want {
+		t.Errorf("stored %q, want %q", got, want)
 	}
 }

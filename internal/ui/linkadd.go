@@ -39,25 +39,25 @@ func (a *App) addKeyRow() fluidui.Element {
 			},
 			OnCommit: func(chosen fluidui.ComboboxSelection) {
 				if len(chosen.Value) > 1 {
-					a.post(func(ui *fluidui.UI) { a.addFromField(ui, engine.Key(chosen.Value[1:])) })
+					a.aboutShown(func(ui *fluidui.UI) { a.addFromField(ui, engine.Key(chosen.Value[1:])) })()
 				}
 			},
 		}).ID(addKey).AccessibleName(lokyn.L("Add a key")).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)).
 			WithBeforeLayout(a.followField),
-		fluidui.Button(lokyn.L("Add")).ID("add-key-typed").Variant(fluidui.Outline).
+		a.once(fluidui.Button(lokyn.L("Add")).ID("add-key-typed").Variant(fluidui.Outline).
 			BindEnabled(fluidui.Computed(d.typed, func(text string) bool { return strings.TrimSpace(text) != "" })).
-			OnClick(a.addTyped),
+			OnClick(a.addTyped)),
 	).Gap(6).Align(fluidui.AlignCenter).Fluid().NoShrink()
 }
 
 // followField notices that Escape has emptied the field, which it does not tell.
 func (a *App) followField(ui *fluidui.UI, _ *fluidui.Widget) {
 	if w, ok := ui.Lookup(addKeyInput); ok && w.Text == "" && a.links.typedText() != "" {
-		a.post(func(*fluidui.UI) {
+		a.aboutShown(func(*fluidui.UI) {
 			if w.Text == "" {
 				a.typeKey("")
 			}
-		})
+		})()
 	}
 }
 
@@ -67,7 +67,11 @@ func (a *App) typeKey(text string) {
 	if ui == nil || d.mode != inCode {
 		return
 	}
-	if text != d.typedText() {
+	if strings.TrimSpace(text) == "" {
+		text = "" // It is no key.
+	}
+	if before := d.typedText(); text != before {
+		a.splitPaste(ui, before, text)
 		a.change(d.keys(), text)
 		d.hint.Set("")
 		d.notice.Set(d.noticeText())
@@ -149,13 +153,13 @@ func (a *App) keyOptions(text string) (options []fluidui.ComboboxOption, enter b
 
 // addTyped adds what is in the field.
 func (a *App) addTyped() {
-	a.post(func(ui *fluidui.UI) {
-		if d := &a.links; d.mode == inCode && d.session != nil {
-			if key := a.keyFrom(d.typedText()); key != "" {
-				a.addFromField(ui, key)
-			}
-		}
-	})
+	d := &a.links
+	if d.mode != inCode || d.session == nil {
+		return
+	}
+	if key := a.keyFrom(d.typedText()); key != "" {
+		a.aboutShown(func(ui *fluidui.UI) { a.addFromField(ui, key) })()
+	}
 }
 
 // addFromField adds a key and empties the field for the next one.
@@ -173,13 +177,13 @@ func (a *App) addFromField(ui *fluidui.UI, key engine.Key) {
 // pasteKeys adds a key for each line of the clipboard. The field itself would make one key
 // of all of them. A single line goes into the field.
 func (a *App) pasteKeys(ui *fluidui.UI) {
-	shown := a.links.shown
+	same := a.shownStays()
 	ui.ReadClipboardText(func(text string, err error) {
 		if err != nil {
 			a.fail(err)
 			return
 		}
-		if a.links.shown != shown || a.links.mode != inCode || ui.Focused() != addKeyInput {
+		if !same() || a.links.mode != inCode || ui.Focused() != addKeyInput {
 			return
 		}
 		keys := keysFromLines(text)
@@ -192,6 +196,31 @@ func (a *App) pasteKeys(ui *fluidui.UI) {
 			_ = ui.CloseCombobox(addKey)
 			a.addKeys(ui, keys, a.links.typedText())
 		}
+	})
+}
+
+// splitPaste looks whether several lines were pasted into the field in another way than by
+// the shortcut, as an assistive tool does. The field makes one text of them. It gets back
+// what it had, and each line becomes a key.
+func (a *App) splitPaste(ui *fluidui.UI, before, text string) {
+	if ui.Clipboard == nil || len([]rune(text)) < len([]rune(before))+2 {
+		return // It was typed.
+	}
+	same := a.shownStays()
+	ui.ReadClipboardText(func(pasted string, err error) {
+		joined := strings.NewReplacer("\r", "", "\n", "").Replace(pasted)
+		keys := keysFromLines(pasted)
+		if err != nil || len(keys) < 2 || !strings.Contains(text, joined) || strings.Contains(before, joined) {
+			return
+		}
+		a.post(func(ui *fluidui.UI) { // After the field has told its new text.
+			if same() && a.links.typedText() == text {
+				_ = ui.CloseCombobox(addKey)
+				_ = ui.SetComboboxQuery(addKey, before)
+				a.typeKey(before)
+				a.addKeys(ui, keys, before)
+			}
+		})
 	})
 }
 

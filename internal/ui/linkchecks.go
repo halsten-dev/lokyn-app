@@ -25,7 +25,7 @@ type linkChecks struct {
 	session *session
 	version int64 // As App.version.
 	v       engine.Var
-	code    string // Its fingerprint.
+	token   string // Of the detail.
 	known   map[engine.Key]keyCheck
 	pending map[engine.Key]bool // Those that the running job will bring.
 	round   *atomic.Int64       // Of the running job. Another number ends it.
@@ -51,9 +51,9 @@ func checkLink(w *workspace.Workspace, v engine.Var, key engine.Key) (keyCheck, 
 func (a *App) checkLinks(*fluidui.UI) bool {
 	d, c := &a.links, &a.links.checks
 	version := a.version.Load() // Before reading anything.
-	if c.known == nil || c.session != d.session || c.version != version || c.v != d.shown || c.code != d.detail.Fingerprint {
+	if c.known == nil || c.session != d.session || c.version != version || c.v != d.shown || c.token != d.detail.Token {
 		c.round.Add(1)
-		c.session, c.version, c.v, c.code = d.session, version, d.shown, d.detail.Fingerprint
+		c.session, c.version, c.v, c.token = d.session, version, d.shown, d.detail.Token
 		c.known, c.pending = map[engine.Key]keyCheck{}, nil
 	}
 	var missing []engine.Key
@@ -140,7 +140,7 @@ func (c keyCheck) state() string {
 	case c.Conflict != "":
 		return lokyn.L("does not fit: singular")
 	case c.WillBeCreated:
-		return lokyn.L("will be created")
+		return lokyn.L("will be created at the next export")
 	case c.row.New:
 		return lokyn.L("new, has no texts in the files yet")
 	}

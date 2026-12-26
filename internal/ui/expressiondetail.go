@@ -26,6 +26,27 @@ const (
 	storedList     // A stored list whose expression is not in the code.
 )
 
+// whatChanged tells what is not as it was when the user began. The later ones count more.
+type whatChanged int
+
+const (
+	nothingChanged  whatChanged = iota
+	decisionChanged             // The stored list or status.
+	codeChanged
+)
+
+// drawnList is what the last frame showed. The rest of linkEditor can be ahead of it: a
+// decision that was refused has loaded the new code, which nobody has seen yet.
+type drawnList struct {
+	v     engine.Var
+	token string
+	keys  engine.Keys
+}
+
+func (d *linkEditor) isDrawn() bool {
+	return d.drawn.v == d.shown && d.drawn.token == d.detail.Token && slices.Equal(d.drawn.keys, d.keys())
+}
+
 // linkEditor is the selected expression with its list of keys. It belongs to the UI
 // thread, except its properties.
 type linkEditor struct {
@@ -34,24 +55,25 @@ type linkEditor struct {
 	mode    expressionMode
 	detail  workspace.ExpressionDetail // What is on screen. Decisions are about this code.
 	stored  engine.Keys                // The list without the user's changes.
-	changed bool                       // The code is another than when the user began.
-	origin  expressionRow              // The shown one, as it was when it still needed the user.
+	changed whatChanged
+	origin  expressionRow // The shown one, as it was when it still needed the user.
 	edits   map[engine.Var]*linkEdit
 	checks  linkChecks
 	code    *fluidui.TextView
 
 	suggestions []workspace.LinkSuggestion // As they are on screen.
+	drawn       drawnList
 
-	is                          *fluidui.Property[expressionMode]
-	title, state, places        *fluidui.Property[string]
-	notice, why, conflicts      *fluidui.Property[string]
-	hint                        *fluidui.Property[string] // What adding a key did.
-	rows                        *fluidui.Property[[]linkRow]
-	chosen                      *fluidui.Property[linkRow]
-	edited, canConfirm          *fluidui.Property[bool]
-	canIgnore, canReset, hasAny *fluidui.Property[bool]
-	typed                       *fluidui.Property[string]
-	ignoreLabel, listTitle      *fluidui.Property[string]
+	is                     *fluidui.Property[expressionMode]
+	title, state, places   *fluidui.Property[string]
+	notice, why, conflicts *fluidui.Property[string]
+	hint                   *fluidui.Property[string] // What adding a key did.
+	rows                   *fluidui.Property[[]linkRow]
+	chosen                 *fluidui.Property[linkRow]
+	edited, canConfirm     *fluidui.Property[bool]
+	canIgnore, canReset    *fluidui.Property[bool]
+	typed                  *fluidui.Property[string]
+	listTitle              *fluidui.Property[string]
 }
 
 func newLinkEditor() linkEditor {
@@ -60,8 +82,8 @@ func newLinkEditor() linkEditor {
 		title: text(""), state: text(""), places: text(""), notice: text(""), why: text(""), conflicts: text(""), hint: text(""),
 		checks: linkChecks{round: &atomic.Int64{}},
 		rows:   fluidui.NewProperty([]linkRow(nil)), chosen: fluidui.NewProperty(linkRow{}),
-		edited: on(false), canConfirm: on(false), canIgnore: on(false), canReset: on(false), hasAny: on(false),
-		typed: text(""), ignoreLabel: text(""), listTitle: text("")}
+		edited: on(false), canConfirm: on(false), canIgnore: on(false), canReset: on(false),
+		typed: text(""), listTitle: text("")}
 }
 
 // showExpression shows the current state of the selected expression. It never changes a
@@ -73,6 +95,9 @@ func (a *App) showExpression(ui *fluidui.UI) {
 		d.is.Set(noExpression)
 		a.publishEdits()
 	}
+	if s != nil {
+		a.dropEqualEdits()
+	}
 	if a.filter.Get() != filterExpressions {
 		return // It would slow down the other views, and is up to date once it is on the page.
 	}
@@ -82,7 +107,7 @@ func (a *App) showExpression(ui *fluidui.UI) {
 	switched := v != d.shown
 	if switched {
 		_ = ui.CloseCombobox(addKey) // While it still belongs to the one before.
-		d.shown, d.mode, d.changed, d.origin = v, noExpression, false, expressionRow{}
+		d.shown, d.mode, d.changed, d.origin = v, noExpression, nothingChanged, expressionRow{}
 		d.hint.Set("")
 	}
 	a.loadExpression(v)
@@ -119,10 +144,13 @@ func (a *App) loadExpression(v engine.Var) {
 	if now, ok := d.session.ws.Expression(v); ok {
 		known := d.mode == inCode || d.mode == goneExpression
 		switch {
-		case known && now.Fingerprint != d.detail.Fingerprint:
-			d.changed = true
-		case !known && edit != nil:
-			d.changed = edit.changed || now.Fingerprint != edit.shown.Fingerprint
+		case known:
+			// Without an edit the decision was the user's own, or its state says it all.
+			if what := compareShown(d.detail, now); what == codeChanged || edit != nil {
+				d.changed = max(d.changed, what)
+			}
+		case edit != nil:
+			d.changed = max(edit.changed, compareShown(edit.shown, now))
 		}
 		d.mode, d.detail, d.stored = inCode, now, now.Keys
 		if row := (expressionRow{ExpressionRow: now.ExpressionRow}); row.open() {
@@ -138,7 +166,7 @@ func (a *App) loadExpression(v engine.Var) {
 	case d.mode == inCode || d.mode == goneExpression:
 		d.mode = goneExpression
 	case edit != nil:
-		d.mode, d.detail, d.changed = goneExpression, edit.shown, false
+		d.mode, d.detail, d.changed = goneExpression, edit.shown, nothingChanged
 	case isStored:
 		d.mode, d.stored = storedList, stored.Keys
 		d.detail = workspace.ExpressionDetail{ExpressionRow: workspace.ExpressionRow{Var: v, Expression: stored.Expression, File: stored.File},
@@ -146,6 +174,17 @@ func (a *App) loadExpression(v engine.Var) {
 	default:
 		d.mode = noExpression // The stored list was deleted.
 	}
+}
+
+// compareShown tells what the user would see of the difference.
+func compareShown(before, now workspace.ExpressionDetail) whatChanged {
+	switch {
+	case before.Code != now.Code:
+		return codeChanged
+	case before.Token != now.Token:
+		return decisionChanged
+	}
+	return nothingChanged
 }
 
 // inactive returns the stored list of an expression that is not in the code.
@@ -221,10 +260,12 @@ func (d *linkEditor) noticeText() string {
 		return lokyn.L("This expression is not in the code any more, so your changes cannot be confirmed. They stay here until you discard them.")
 	case d.mode == goneExpression:
 		return lokyn.L("This expression is not in the code any more. You see what it was before.")
-	case d.mode == inCode && d.changed && d.isEdited():
-		return lokyn.L("The code of this expression has changed in the meantime. You see the new code. Your list is as you left it: compare the two before you confirm.")
-	case d.mode == inCode && d.changed:
-		return lokyn.L("The code of this expression has changed in the meantime. You see the new code.")
+	case d.mode == inCode && d.changed == codeChanged && d.isEdited():
+		return lokyn.L("The code shown here is different now: it was changed, or another expression has taken this place. Your list is as you left it. Compare the two before you confirm.")
+	case d.mode == inCode && d.changed == codeChanged:
+		return lokyn.L("The code shown here is different now: it was changed, or another expression has taken this place.")
+	case d.mode == inCode && d.changed == decisionChanged && d.isEdited():
+		return lokyn.L("The stored decision was changed in the meantime, for example by Undo. Your list is as you left it.")
 	}
 	return ""
 }
@@ -245,9 +286,6 @@ func (a *App) expressionPanel() fluidui.Element {
 	mode := func(modes ...expressionMode) fluidui.Ref[bool] {
 		return fluidui.Computed(d.is, func(is expressionMode) bool { return slices.Contains(modes, is) })
 	}
-	both := func(a, b fluidui.Ref[bool]) fluidui.Ref[bool] {
-		return fluidui.Computed2(a, b, func(a, b bool) bool { return a && b })
-	}
 	small := func(id string, text fluidui.Ref[string]) fluidui.Element {
 		return fluidui.Text("").ID(id).BindText(text).Muted().FontSize(13).Fluid().BindVisible(filled(text))
 	}
@@ -259,41 +297,47 @@ func (a *App) expressionPanel() fluidui.Element {
 			w.Flex.Height = fluidui.Px(min(w.ContentHeight+scrollbar, max(140, ui.Viewport.H*0.29)))
 		}).BindVisible(mode(inCode, goneExpression))
 
+	inUse := mode(inCode, goneExpression)
 	left := fluidui.FlexColumn(code).Grow(1).Basis(fluidui.Px(380)).MinWidth(fluidui.Px(0))
 	right := fluidui.FlexColumn(
 		fluidui.Text("").ID("links-title").BindText(d.listTitle).Weight(600),
 		a.addKeyRow().BindVisible(mode(inCode)),
-		small("links-hint", d.hint),
+		fluidui.FlexColumn().ID(suggestionBox).Fluid(), // Above the list, which can grow.
 		a.linkList(),
-		fluidui.FlexColumn().ID(suggestionBox).Fluid(),
 		fluidui.Text("").ID("links-conflicts").BindText(d.conflicts).Tone(fluidui.ToneDestructive).FontSize(13).Fluid().
 			BindVisible(filled(d.conflicts)),
+		fluidui.Text(lokyn.L("Ignore an expression if its texts need no translation. The program may then show texts that the app does not know about, and keys used only here count as unused. You can undo this.")).
+			ID("ignore-help").Muted().FontSize(13).Fluid().BindVisible(mode(inCode)),
+	).Gap(8).Grow(1).Basis(fluidui.Px(340)).MinWidth(fluidui.Px(0))
+
+	// The buttons are at the bottom of the page and none of them is ever hidden while the
+	// others can be used. So none can take the place of another one that was just clicked.
+	button := func(id, label string, variant fluidui.Variant, do func()) fluidui.Element {
+		return a.once(fluidui.Button(label).ID(id).Variant(variant).Small().OnClick(do))
+	}
+	decide := fluidui.FlexColumn(
+		small("links-hint", d.hint),
 		small("links-why", d.why),
 		fluidui.FlexRow(
-			fluidui.Button(lokyn.L("Confirm list")).ID(confirmButton).BindEnabled(d.canConfirm).OnClick(a.confirmLinks).
-				BindVisible(mode(inCode)),
-			fluidui.Button(lokyn.L("Discard changes")).ID("links-cancel").Variant(fluidui.Outline).OnClick(a.discardLinks).
-				BindVisible(d.edited),
-			fluidui.Button("").ID("links-ignore").BindText(d.ignoreLabel).Variant(fluidui.Outline).BindEnabled(d.canIgnore).
-				OnClick(a.ignoreExpression).BindVisible(both(mode(inCode), filled(d.ignoreLabel))),
-			fluidui.Button(lokyn.L("Reset")).ID("links-reset").Variant(fluidui.Outline).BindEnabled(d.canReset).
-				WithTooltip(lokyn.L("Forget this decision and its list. You can undo this.")).
-				OnClick(a.resetExpression).BindVisible(both(mode(inCode), d.hasAny)),
-			fluidui.Button(lokyn.L("Delete this list")).ID("links-delete").Variant(fluidui.Outline).
-				WithTooltip(lokyn.L("You can undo this.")).OnClick(a.deleteStoredList).BindVisible(mode(storedList)),
-			fluidui.Button(lokyn.L("Next open expression")).ID(nextExpressionButton).Variant(fluidui.Ghost).
-				WithTooltip(withShortcut(lokyn.L("Go to the next expression that needs a decision"), shortcut("Enter"))).
-				OnClick(a.nextExpression),
-		).Gap(8).Wrap(),
-		fluidui.Text(lokyn.L("Ignore an expression if its texts need no translation. The program may then show texts that the app does not know about, and keys used only here count as unused. You can undo this.")).
-			ID("ignore-help").Muted().FontSize(13).Fluid().BindVisible(both(mode(inCode), filled(d.ignoreLabel))),
-	).Gap(8).Grow(1).Basis(fluidui.Px(340)).MinWidth(fluidui.Px(0))
+			button(confirmButton, lokyn.L("Confirm list"), fluidui.Default, a.confirmLinks).BindEnabled(d.canConfirm).BindVisible(inUse),
+			button("links-cancel", lokyn.L("Discard changes"), fluidui.Outline, a.discardLinks).BindEnabled(d.edited).BindVisible(inUse),
+			button("links-ignore", lokyn.L("Ignore"), fluidui.Outline, a.ignoreExpression).BindEnabled(d.canIgnore).BindVisible(inUse),
+			button("links-reset", lokyn.L("Reset"), fluidui.Outline, a.resetExpression).BindEnabled(d.canReset).BindVisible(inUse),
+			button("links-delete", lokyn.L("Delete this list"), fluidui.Outline, a.deleteStoredList).BindVisible(mode(storedList)).
+				WithTooltip(lokyn.L("You can undo this.")),
+			button(nextExpressionButton, lokyn.L("Next undecided expression"), fluidui.Ghost, a.nextExpression).
+				WithTooltip(withShortcut(lokyn.L("Go to the next undecided expression"), shortcut("Enter"))),
+		).Gap(6).Wrap(),
+		fluidui.Text(lokyn.L("Reset drops the confirmed list and the decision. You can undo this.")).ID("reset-help").
+			Muted().FontSize(12).Fluid().BindVisible(inUse),
+	).ID("links-decide").Gap(6).Fluid().NoShrink().Padding(8, 12, 0, 4).
+		WithBeforeLayout(func(*fluidui.UI, *fluidui.Widget) { d.drawn = drawnList{d.shown, d.detail.Token, d.keys()} })
 
 	return fluidui.FlexColumn(
 		fluidui.FlexColumn(
 			fluidui.Text(lokyn.L("What are these expressions?")).Weight(600),
 			fluidui.Text(lokyn.L("Most texts have a fixed key in the code, as in lokyn.L(\"Save\"). In lokyn.L(status) the program chooses the key while it runs. The app cannot know the keys then, so you list them: every key that the expression can stand for. If one is missing, its text stays untranslated in your program.")),
-			fluidui.Text(lokyn.L("Select an expression in the list. Nothing is linked before you confirm it.")).Muted(),
+			fluidui.Text(lokyn.L("Select an expression in the list. An expression is undecided until you confirm its list or ignore it.")).Muted(),
 		).ID("no-expression").Gap(8).Fluid().BindVisible(mode(noExpression)),
 		fluidui.ScrollArea(fluidui.FlexColumn(
 			fluidui.Text("").ID("expression-title").BindText(d.title).Weight(600).FontSize(16).
@@ -302,7 +346,8 @@ func (a *App) expressionPanel() fluidui.Element {
 			fluidui.Text("").ID("expression-state").BindText(d.state).Fluid().BindVisible(filled(d.state)),
 			notice("expression-notice", fluidui.ToneWarning, d.notice).Fluid(),
 			fluidui.FlexRow(left, right).GapXY(12, 20).Wrap().Align(fluidui.AlignStart).Fluid(),
-		).Gap(10).Fluid().Padding(0, 12, 8, 4)).ID("expression-scroll").Fill().
-			BindVisible(mode(inCode, goneExpression, storedList)),
+		).Gap(10).Fluid().Padding(0, 12, 8, 4)).ID("expression-scroll").Fluid().
+			Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(0)).BindVisible(mode(inCode, goneExpression, storedList)),
+		decide.BindVisible(mode(inCode, goneExpression, storedList)),
 	).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)).Height(fluidui.Percent(100))
 }
