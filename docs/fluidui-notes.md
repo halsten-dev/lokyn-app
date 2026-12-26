@@ -480,4 +480,9 @@ frames, so what a short goroutine sets is in it.
   `ContentHeight` of such an area stays 0, so measure the text.
 - A `ScrollArea` in a dialog that has more than fits takes the focus and the keys. They scroll
   smoothly, which a test has to drive with `UI.StepScroll`.
+- `Widget.Password` masks a field, keeps its text out of `Inspect` and the accessibility tree
+  and takes Copy and Cut out of the menu. **Ctrl+C and Ctrl+X still copy it.** Take them in
+  `Widget.OnKey`. `Property.MarkSecret` keeps the bound value out of recordings.
+- `Widget.ReadOnly` makes a `Textarea` a text to select and copy.
+- A closed dialog is not `Hidden`: ask the property that opens it.
 - Speed tests must not call `t.Parallel`. Tests with a window of their own can.
