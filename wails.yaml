@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://v3.wails.io/schemas/wails.v3.json
+version: 3
+project:
+  name: lokyn
+  product_name: Lokyn
+  identifier: dev.halsten.lokyn
+  version: 0.1.0
+  binary_name: lokyn
+  company: Halsten
+  description: Manage Lokyn translation files
+  copyright: © 2026, Halsten
+  native: true
+frontend:
+  disabled: true
+build:
+  output: bin
+dev:
+  watch: ['**/*.go', go.mod, go.sum, wails.yaml]
+darwin:
+  minimum_version: "13.0"
+  formats: [dmg]
+windows:
+  formats: [nsis]
+linux:
+  formats: [deb, rpm, archlinux, appimage]
+packages:
+  deb:
+    maintainer: Halsten <leeser.lionel@gmail.com>
+  rpm:
+    maintainer: Halsten <leeser.lionel@gmail.com>
+  archlinux:
+    maintainer: Halsten <leeser.lionel@gmail.com>
