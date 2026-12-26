@@ -120,6 +120,10 @@ func errBlocks(values ...string) string {
 	return goLoops(blocks...)
 }
 
+func viaVariable(value string) string {
+	return "if err != nil { r := " + value + "; m := f(r); lokyn.L(m) }\n"
+}
+
 func TestStatusOfBlocksWithTheSameHeader(t *testing.T) {
 	const linked, review, unresolved = VariableLinked, VariableReview, VariableUnresolved
 	inBlocks := func(header, end string, values ...string) string {
@@ -142,6 +146,14 @@ func TestStatusOfBlocksWithTheSameHeader(t *testing.T) {
 			[]VariableStatus{review}},
 		{"another one below", errBlocks("a(err)", "b(err)"), errBlocks("a(err)", "b(err)", "c(err)"),
 			[]VariableStatus{linked, linked, unresolved}},
+		{"swapped, with a value on the way", errBlocks("\"\"; r := a(err); msg = f(r)", "\"\"; r := b(err); msg = f(r)"),
+			errBlocks("\"\"; r := b(err); msg = f(r)", "\"\"; r := a(err); msg = f(r)"), []VariableStatus{review, review}},
+		{"swapped, with a variable on the way", goLoops(viaVariable("a(err)"), viaVariable("b(err)")),
+			goLoops(viaVariable("b(err)"), viaVariable("a(err)")), []VariableStatus{review, review}},
+		{"another call with err above", goLoops("err := x()\n", viaVariable("g(err)")),
+			goLoops("err := x()\n err = y()\n", viaVariable("g(err)")), []VariableStatus{review}},
+		{"another call with err further above", goLoops("err := x()\n err = y()\n", viaVariable("g(err)")),
+			goLoops("err := x()\n err = z()\n err = y()\n", viaVariable("g(err)")), []VariableStatus{linked}},
 		{"another value", errBlocks("a(err)"), errBlocks("b(err)"), []VariableStatus{review}},
 		{"deferred functions swapped", inBlocks("defer func()", "()", "a()", "b()"), inBlocks("defer func()", "()", "b()", "a()"),
 			[]VariableStatus{review, review}},
@@ -167,6 +179,10 @@ func TestStatusOfBlocksWithTheSameHeader(t *testing.T) {
 	requireStatuses(t, project, scanVars(t, "a.ts", strings.Replace(ts("c(err)", "a(err)"), "a(err); t(msg)", "a(err); g(msg)", 1)), VariableReview)
 	project = linkEach(t, scanVars(t, "a.ts", ts("a(err)", "b(err)")))
 	requireStatuses(t, project, scanVars(t, "a.ts", ts("b(err)", "c(err)")), VariableReview)
+	via := "function f() { const r = a(); const s = g(r); t(s); }\n"
+	project = linkEach(t, scanVars(t, "a.ts", via))
+	requireStatuses(t, project, scanVars(t, "a.ts", strings.Replace(via, "a()", "b()", 1)), VariableReview)
+	project = linkEach(t, scanVars(t, "a.ts", ts("a(err)", "b(err)")))
 	// Swapped, they are still the same uses of the one expression.
 	requireStatuses(t, project, scanVars(t, "a.ts", ts("b(err)", "a(err)")), VariableLinked)
 }
@@ -217,10 +233,13 @@ func TestStatusKnownLimits(t *testing.T) {
 		"value set through a field":    {goLoops(field("a"), field("b")), goLoops(field("b"), field("a"))},
 		"value set through a pointer":  {goLoops(pointer("a"), pointer("b")), goLoops(pointer("b"), pointer("a"))},
 		"value from a function's body": {goLoops(inner("a"), inner("b")), goLoops(inner("b"), inner("a"))},
+		"use moved past an assignment": {
+			goLoops("s := x(); lokyn.L(s); s = y()\n"), goLoops("s := x(); s = y(); lokyn.L(s)\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			project := linkEach(t, scanVars(t, "a.go", pair[0]))
-			requireStatuses(t, project, scanVars(t, "a.go", pair[1]), VariableLinked, VariableLinked)
+			vars := scanVars(t, "a.go", pair[1])
+			requireStatuses(t, project, vars, slices.Repeat([]VariableStatus{VariableLinked}, len(vars))...)
 		})
 	}
 }

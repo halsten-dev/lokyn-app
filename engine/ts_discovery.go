@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -66,13 +67,15 @@ type typeScriptFile struct {
 	lineOffset int
 }
 
+func isUnknown(variable *originVariable) bool { return variable == nil }
+
 // expressionUse is a use of an expression whose origins are known only once the
 // whole file is read: a declaration can follow.
 type expressionUse struct {
 	expression string
 	plural     bool
 	location   Location
-	variables  []*tsVariable
+	variables  []*originVariable
 }
 
 func discoverTypeScript(keys *DiscoveredKeys, vars *DiscoveredVars, file string, src []byte) {
@@ -89,7 +92,7 @@ func discoverTypeScript(keys *DiscoveredKeys, vars *DiscoveredVars, file string,
 	}
 	f.headers.finish()
 	for _, use := range f.uses {
-		use.location.Origin = tsOrigins(use.variables)
+		use.location.Origin = originsOf(slices.DeleteFunc(use.variables, isUnknown))
 		appendDiscoveredVar(vars, DiscoveredVar{
 			Var: Var(file + ":" + use.expression), Expression: use.expression,
 			File: file, Line: use.location.Line, IsPlural: use.plural, Uses: []Location{use.location},

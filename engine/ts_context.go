@@ -426,7 +426,7 @@ func (h *headerTracker) punctuation(c byte, word []byte, after []byte) {
 			if h.control && !h.inBrackets() {
 				if !h.isIf && from < len(h.text) { // The variables of a for.
 					h.origins.enter(len(h.text))
-					h.origins.declarations(h.text[from : len(h.text)-1])
+					h.origins.declarations(h.text[from:len(h.text)-1], true)
 				}
 				h.headEnd, h.condition = len(h.text), len(h.text)
 				if h.isIf {
@@ -457,7 +457,7 @@ func (h *headerTracker) punctuation(c byte, word []byte, after []byte) {
 			if single == "" {
 				h.origins.parameters(h.parameters())
 			} else {
-				h.origins.declare(single, "")
+				h.origins.declare(single, nil)
 			}
 			h.condition = len(h.text)
 		} else if !h.inBrackets() && h.angles > 0 {

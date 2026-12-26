@@ -2,37 +2,25 @@ package engine
 
 import (
 	"bytes"
-	"slices"
-	"strings"
 )
 
 // maxExpressionTokens limits how much of an expression is searched for names, so
 // that malformed source with calls nested in calls does not take forever.
 const maxExpressionTokens = 1000
 
-// tsVariable is a declared name and the statements that give it a value.
-type tsVariable struct {
-	statements []tsStatement
-	text       string
-	printed    bool
-}
-
-type tsStatement struct {
-	order int
-	text  string
-}
-
-// tsReference is a name that waits for its declaration, which can follow it: an
-// expression's, to be found, or an assignment's, to be added to the declaration.
+// tsReference is a name that waits for its declaration, which can follow it: a
+// name in an expression, to be found, or the name that a statement assigns, to
+// add the statement to.
 type tsReference struct {
-	found      **tsVariable
-	assignment tsStatement
+	found     **originVariable
+	statement *originStatement
 }
 
 // tsScope is a block, or the code after a head without one: "(x) => t(x)".
 type tsScope struct {
 	at       int // Where it starts in the headers' text; -1 for the file.
-	declared map[string]*tsVariable
+	block    *originBlock
+	declared map[string]*originVariable
 	waiting  map[string][]tsReference
 }
 
@@ -46,14 +34,14 @@ type originTracker struct {
 
 func (o *originTracker) scope() *tsScope {
 	if len(o.scopes) == 0 {
-		o.scopes = append(o.scopes, tsScope{at: -1})
+		o.scopes = append(o.scopes, tsScope{at: -1, block: &originBlock{start: o.next()}})
 	}
 	return &o.scopes[len(o.scopes)-1]
 }
 
 func (o *originTracker) enter(at int) {
 	o.scope() // The file's comes first.
-	o.scopes = append(o.scopes, tsScope{at: at})
+	o.scopes = append(o.scopes, tsScope{at: at, block: &originBlock{start: o.next()}})
 }
 
 // leave ends the scopes that start after from.
@@ -65,13 +53,14 @@ func (o *originTracker) leave(from int) {
 
 func (o *originTracker) leaveScope() {
 	inner := *o.scope()
+	inner.block.end = o.next()
 	o.scopes = o.scopes[:len(o.scopes)-1]
 	for name, variable := range inner.declared {
 		for _, reference := range inner.waiting[name] {
 			if reference.found != nil {
 				*reference.found = variable
 			} else {
-				variable.statements = append(variable.statements, reference.assignment)
+				variable.statements = append(variable.statements, reference.statement)
 			}
 		}
 		delete(inner.waiting, name)
@@ -101,21 +90,27 @@ func (o *originTracker) wait(name string, reference tsReference) {
 	scope.waiting[name] = append(scope.waiting[name], reference)
 }
 
-// declare adds a name to the innermost scope. text is empty for a parameter,
+// declare adds a name to the innermost scope. statement is nil for a parameter,
 // which only hides outer declarations: the context already shows it.
-func (o *originTracker) declare(name, text string) {
+func (o *originTracker) declare(name string, statement *originStatement) {
 	scope := o.scope()
 	if scope.declared == nil {
-		scope.declared = make(map[string]*tsVariable)
+		scope.declared = make(map[string]*originVariable)
 	}
 	variable := scope.declared[name]
 	if variable == nil {
-		variable = &tsVariable{}
+		variable = &originVariable{}
 		scope.declared[name] = variable
 	}
-	if text != "" {
-		variable.statements = append(variable.statements, tsStatement{o.next(), text})
+	if statement != nil {
+		variable.statements = append(variable.statements, statement)
 	}
+}
+
+// newStatement returns a statement of the innermost scope that gives a value made
+// from the names in value.
+func (o *originTracker) newStatement(text string, value []byte) *originStatement {
+	return &originStatement{order: o.next(), block: o.scope().block, text: shortenOrigin(text), names: o.use(value)}
 }
 
 func (o *originTracker) next() int {
@@ -123,51 +118,28 @@ func (o *originTracker) next() int {
 	return o.order
 }
 
-// use returns the variables in expression, filled in once their scopes ended.
-func (o *originTracker) use(expression []byte) []*tsVariable {
+// use returns the variables in expression, in the order they appear. They are
+// filled in once their scopes ended, and stay nil if they are not found.
+func (o *originTracker) use(expression []byte) []*originVariable {
 	names := expressionNames(expression)
-	variables := make([]*tsVariable, len(names))
+	variables := make([]*originVariable, len(names))
 	for i, name := range names {
 		o.wait(name, tsReference{found: &variables[i]})
 	}
 	return variables
 }
 
-func tsOrigins(variables []*tsVariable) []string {
-	var origins []string
-	for _, variable := range variables {
-		if variable == nil {
-			continue
-		}
-		if text := variable.origin(); text != "" {
-			origins = append(origins, text)
-		}
-	}
-	return origins
-}
-
-func (v *tsVariable) origin() string {
-	if !v.printed {
-		slices.SortFunc(v.statements, func(a, b tsStatement) int { return a.order - b.order })
-		var texts []string
-		for _, statement := range v.statements {
-			texts = append(texts, statement.text)
-		}
-		v.text, v.printed = shortenOrigin(strings.Join(texts, "; ")), true
-	}
-	return v.text
-}
-
 // statement reads the declarations and assignments of a complete statement, or
 // of the head of a for. Bodies in it are empty.
 func (o *originTracker) statement(text []byte) {
-	if !o.declarations(text) {
-		o.assignments(text)
+	if !o.declarations(text, false) {
+		o.assignments(text, true)
 	}
 }
 
-// declarations reports whether text declares variables, and adds them.
-func (o *originTracker) declarations(text []byte) bool {
+// declarations reports whether text declares variables, and adds them. Those that
+// the head of a for declares end the search for where a value comes from.
+func (o *originTracker) declarations(text []byte, isHead bool) bool {
 	text = bytes.TrimSpace(text)
 	for _, prefix := range []string{"export ", "declare "} {
 		text = bytes.TrimPrefix(text, []byte(prefix))
@@ -191,11 +163,15 @@ func (o *originTracker) declarations(text []byte) bool {
 			angles += openAngles(text[end+1 : next])
 			end = next
 		}
-		declaration := shortenOrigin(kind + " " + string(text[start:end]))
+		value := text[after:end]
+		if isHead {
+			value = nil
+		}
+		declaration := o.newStatement(kind+" "+string(text[start:end]), value)
 		for _, name := range names {
 			o.declare(name, declaration)
 		}
-		o.assignments(text[after:end])
+		o.assignments(text[after:end], false)
 		if end >= len(text) || text[end] != ',' {
 			break
 		}
@@ -232,7 +208,7 @@ func (o *originTracker) parameters(text []byte) {
 		var names []string
 		i = expressionEnd(text, bindingNames(text, i, &names))
 		for _, name := range names {
-			o.declare(name, "")
+			o.declare(name, nil)
 		}
 	}
 }
@@ -280,9 +256,10 @@ func propertyNameEnd(text []byte, i int) int {
 	return identifierEnd(text, i)
 }
 
-// assignments adds what text assigns to names, at any depth.
-func (o *originTracker) assignments(text []byte) {
-	budget := 16 * len(text) // Assignments can nest, and each is read to its end.
+// assignments adds what text assigns to names, at any depth. Only the assignment
+// that starts a statement is sure to run: "if (a) s = x()" has another.
+func (o *originTracker) assignments(text []byte, isStatement bool) {
+	budget := 4 * len(text) // Assignments can nest, and each is read to its end.
 	previous, word := byte(0), ""
 	for i := 0; i < len(text); {
 		c := text[i]
@@ -301,7 +278,13 @@ func (o *originTracker) assignments(text []byte) {
 			if value > 0 && previous != '.' && !isDeclarationWord(word) && budget > 0 {
 				stop := expressionEnd(text, value)
 				budget -= stop - i
-				o.wait(name, tsReference{assignment: tsStatement{o.next(), shortenOrigin(string(text[i:stop]))}})
+				read := text[value:stop]
+				if operator := bytes.TrimSpace(text[end:value]); len(operator) > 1 {
+					read = text[i:stop] // "s += x" also reads s.
+				}
+				statement := o.newStatement(string(text[i:stop]), read)
+				statement.conditional = i > 0 || !isStatement
+				o.wait(name, tsReference{statement: statement})
 			}
 			i, previous, word = end, c, name
 			continue
@@ -329,11 +312,19 @@ func assignmentEnd(text []byte, i int) int {
 	return 0
 }
 
-// expressionNames returns the names in an expression, except those of properties
-// after a dot, in the order they first appear.
+func containsName(names []string, name []byte) bool {
+	for _, known := range names {
+		if known == string(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// expressionNames returns the names in an expression, except those of properties,
+// in the order they first appear.
 func expressionNames(src []byte) []string {
 	var names []string
-	seen := make(map[string]bool)
 	var templates []int // The brace depths of the open "${".
 	depth := 0
 	previous := byte(0)
@@ -363,9 +354,10 @@ func expressionNames(src []byte) []string {
 			i = template(i + 1)
 		case isIdentifierByte(c):
 			end := identifierEnd(src, i)
-			if name := string(src[i:end]); previous != '.' && !seen[name] {
-				seen[name] = true
-				names = append(names, name)
+			next := skipSpace(src, end)
+			isKey := (previous == '{' || previous == ',') && next < len(src) && src[next] == ':'
+			if previous != '.' && !isKey && (c < '0' || c > '9') && !containsName(names, src[i:end]) {
+				names = append(names, string(src[i:end]))
 			}
 			i = end
 		case bytes.HasPrefix(src[i:], []byte("...")):

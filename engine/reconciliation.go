@@ -111,8 +111,10 @@ func (p *Project) ResetVariable(variable Var) {
 // from vars were made for. Their keys and ignore decisions stay, but an expression
 // that gets one of these IDs later is to review instead of settled.
 //
-// Call it after every complete scan, one without broken files, and never after
-// another: the expressions of a broken file would all have to be reviewed again.
+// Call it after every complete scan, one without broken files, before the user can
+// confirm anything on that scan. Never call it after an incomplete one: the
+// expressions of a broken file would all have to be reviewed again. The result
+// stays in memory until the project is next saved.
 // LinkVariable and IgnoreVariable cannot tell, so they do not call it.
 func (p *Project) DropStaleFingerprints(vars DiscoveredVars) {
 	found := make(map[Var]bool, len(vars))

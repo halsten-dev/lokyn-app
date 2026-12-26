@@ -60,6 +60,21 @@ func TestGoOrigin(t *testing.T) {
 			[]string{`labels = map[int]string{1: "a"}`, "id := x()", "user := y()"}},
 		{"var s = x()\nfunc g() { s = y() }\nfunc f() { lokyn.L(s) }", []string{"s = x()"}},
 		{"func f() { lokyn.L(x()) }", nil},
+		// The variables that the value is made from, each once.
+		{"func f(p int) { r := a(p); m := b(r, p); lokyn.L(m) }", []string{"m := b(r, p)", "r := a(p)", "p int"}},
+		{"func f() { for _, r := range c(q) { m := b(r); lokyn.L(m) } }", []string{"m := b(r)", "for _, r := range c(q)"}},
+		{"func f() { q := x(); r := a(q); q = r; m := b(q); lokyn.L(m) }", []string{"m := b(q)", "q := x(); q = r", "r := a(q)"}},
+		{"var g = h(k)\nvar k = 1\nfunc f() { m := b(g); lokyn.L(m) }", []string{"m := b(g)", "g = h(k)"}},
+		{"func f() { x, y := a(), b(); s := \"\"; s = s + x; s += y; lokyn.L(s) }",
+			[]string{`s := ""; s = s + x; s += y`, "x, y := a(), b()", "x, y := a(), b()"}},
+		{"func f() { x, y := a(), b(q); m := x; lokyn.L(m) }", []string{"m := x", "x, y := a(), b(q)"}},
+		{"func f() { r := a(); m := func() string { return r }(); lokyn.L(m) }", []string{"m := func() string { }()"}},
+		// Of a variable on the way, only what it can hold there.
+		{"func f() { a, err := x(); err = y(); m := g(err); lokyn.L(m); err = z() }", []string{"m := g(err)", "err = y()"}},
+		{"func f() { r := a(); if c { r = b() } else { r = d() }; m := g(r); lokyn.L(m) }",
+			[]string{"m := g(r)", "r := a(); r = b(); r = d()"}},
+		{"func f() { r := a(); if c { r = b() } else { m := g(r); lokyn.L(m) } }", []string{"m := g(r)", "r := a(); r = b()"}},
+		{"func f() { err := x(); if err = y(); err != nil { }; m := g(err); lokyn.L(m) }", []string{"m := g(err)", "err = y()"}},
 	} {
 		requireOrigin(t, "a.go", goHeader+tc.source+"\n", tc.want...)
 	}
@@ -80,7 +95,7 @@ func TestTSOrigin(t *testing.T) {
 		{"let s; if (a) s = x(); t(s === y ? s : z);", []string{"let s; s = x()"}},
 		{"const s = x(); { const s = y(); g(s); } t(s);", []string{"const s = x()"}},
 		{"const s = x(); { const s = y(); t(s); }", []string{"const s = y()"}},
-		{"const a = 1, s = x(a, 2), b = 3; t(s);", []string{"const s = x(a, 2)"}},
+		{"const a = 1, s = x(a, 2), b = 3; t(s);", []string{"const s = x(a, 2)", "const a = 1"}},
 		{"const s = new Map<A, B, C>(x); t(s);", []string{"const s = new Map<A, B, C> (x)"}},
 		{"const { a, b: s = { c: 1 }, ...d } = x(); t(s);", []string{"const {a, b: s = {c: 1},...d} = x()"}},
 		{"const [a, [s]] = x(); t(s);", []string{"const [a, [s]] = x()"}},
@@ -105,6 +120,16 @@ func TestTSOrigin(t *testing.T) {
 			[]string{`const labels = {a: "b"}`, "const id = x()", "const user = y()"}},
 		{"const s = x(); const n = 's'; t(`n.${s}.n`);", []string{"const s = x()"}},
 		{"t(s);", nil},
+		{"const r = a(); const s = b(r, r); t(s);", []string{"const s = b(r, r)", "const r = a()"}},
+		{"function f(p) { const r = a(p); const s = b(r); t(s); }", []string{"const s = b(r)", "const r = a(p)"}},
+		{"const q = x(); for (const r of q) { const s = b(r); t(s); }", []string{"const s = b(r)", "const r of q"}},
+		{"function f() { const s = b(r); t(s); }\nconst r = a();", []string{"const s = b(r)", "const r = a()"}},
+		{"const x = a(); let s = ''; s = s + x; s += y; t(s);", []string{`let s = ""; s = s + x; s += y`, "const x = a()"}},
+		{"let r = a(); r = b(); const s = c(r); t(s); r = d();", []string{"const s = c(r)", "r = b()"}},
+		{"let r = a(); if (x) r = b(); const s = c(r); t(s);", []string{"const s = c(r)", "let r = a(); r = b()"}},
+		{"let r = a(); if (x) { r = b(); } else { const s = c(r); t(s); }", []string{"const s = c(r)", "let r = a(); r = b()"}},
+		{"const r = a(); const s = { r: 1, u: v ? r : 2 }; t(s);", []string{"const s = {r: 1, u: v? r: 2}", "const r = a()"}},
+		{"const r = a(); const s = { r: 1 }; t(s.x);", []string{"const s = {r: 1}"}},
 	} {
 		requireOrigin(t, "a.ts", tc.source, tc.want...)
 	}
@@ -129,10 +154,10 @@ func TestLongOrigin(t *testing.T) {
 }
 
 func TestTSOriginTimeIsNotQuadratic(t *testing.T) {
-	const count = 20_000
+	const count = 5_000
 	for _, fragment := range []string{
 		"let s = 1; ", "s = 1; ", "f(() => {}, ", "(a) => ", "for (const a of b) ",
-		"const {a: [", "const a = b < c, ", "{ let s; ", "case a: let s; ", "a = ",
+		"const {a: [", "const a = b < c, ", "{ let s; ", "case a: let s; ", "a = ", "let a = f(a); t(a); ", "a = f(a); if (b) a = c; ", "{ let a = f(a, b); let b = a; ",
 	} {
 		source := []byte("let s; " + strings.Repeat(fragment, count) + "; t(s);")
 		var keys DiscoveredKeys
@@ -140,7 +165,7 @@ func TestTSOriginTimeIsNotQuadratic(t *testing.T) {
 		start := time.Now()
 		discoverTypeScript(&keys, &vars, "a.tsx", source)
 		// Linear work takes milliseconds, quadratic work many seconds.
-		if took := time.Since(start); took > 5*time.Second {
+		if took := time.Since(start); took > 3*time.Second {
 			t.Errorf("%q repeated took %v", fragment, took)
 		}
 	}

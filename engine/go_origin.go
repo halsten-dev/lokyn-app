@@ -4,101 +4,145 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 	"strings"
 )
 
 // goOrigins knows, for every variable and constant, the statements that give it
-// a value. They are printed only for the variables that expressions use.
+// a value.
 type goOrigins struct {
-	nodes map[types.Object][]ast.Node
-	texts map[types.Object]string
+	variables map[types.Object]*originVariable
+	inits     map[ast.Stmt]bool // The "v := f()" of "if v := f(); v".
 }
 
 func newGoOrigins() *goOrigins {
-	return &goOrigins{nodes: make(map[types.Object][]ast.Node), texts: make(map[types.Object]string)}
+	return &goOrigins{variables: make(map[types.Object]*originVariable), inits: make(map[ast.Stmt]bool)}
 }
 
-// add collects the declarations and assignments of a file.
-func (o *goOrigins) add(file *ast.File, info *types.Info) {
-	note := func(name ast.Expr, node ast.Node) {
-		for {
-			parens, ok := name.(*ast.ParenExpr)
-			if !ok {
-				break
-			}
-			name = parens.X
+// visit collects the declarations and assignments of node, which block encloses.
+// Nodes come in the order of ast.Inspect.
+func (o *goOrigins) visit(node ast.Node, block *goBlock, info *types.Info) {
+	switch n := node.(type) {
+	case *ast.IfStmt:
+		o.inits[n.Init] = true
+	case *ast.ForStmt:
+		o.inits[n.Init] = true
+	case *ast.SwitchStmt:
+		o.inits[n.Init] = true
+	case *ast.TypeSwitchStmt:
+		o.inits[n.Init] = true
+	case *ast.AssignStmt:
+		if o.inits[n] {
+			block = block.outer // It runs whatever the condition says.
 		}
-		id, ok := name.(*ast.Ident)
-		if !ok {
-			return
+		for i, name := range n.Lhs {
+			o.add(name, n, block, info, assignedValues(i, n.Lhs, n.Rhs))
 		}
-		object := info.Defs[id]
-		if object == nil {
-			object = info.Uses[id]
-			// Any function can assign a package-level variable: only its declaration counts.
-			if object != nil && object.Pkg() != nil && object.Parent() == object.Pkg().Scope() {
-				return
-			}
+	case *ast.RangeStmt:
+		o.add(n.Key, n, block, info, nil)
+		o.add(n.Value, n, block, info, nil)
+	case *ast.ValueSpec:
+		for i, name := range n.Names {
+			o.add(name, n, block, info, assignedValues(i, n.Names, n.Values))
 		}
-		if field, ok := object.(*types.Var); object == nil || ok && field.IsField() {
-			return
+	case *ast.Field: // A parameter, a result or a receiver.
+		for _, name := range n.Names {
+			o.add(name, n, block, info, nil)
 		}
-		o.nodes[object] = append(o.nodes[object], node)
 	}
-	ast.Inspect(file, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.AssignStmt:
-			for _, name := range n.Lhs {
-				note(name, n)
-			}
-		case *ast.RangeStmt:
-			note(n.Key, n)
-			note(n.Value, n)
-		case *ast.ValueSpec:
-			for _, name := range n.Names {
-				note(name, n)
-			}
-		case *ast.Field: // A parameter, a result or a receiver.
-			for _, name := range n.Names {
-				note(name, n)
-			}
-		}
-		return true
-	})
 }
 
-// of returns the origins of the variables in expr, in the order they appear.
-func (o *goOrigins) of(expr ast.Expr, info *types.Info) []string {
-	var origins []string
-	var seen []types.Object
-	ast.Inspect(expr, func(node ast.Node) bool {
-		id, ok := node.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		object := info.Uses[id]
-		if object == nil || len(o.nodes[object]) == 0 || slices.Contains(seen, object) {
-			return true
-		}
-		seen = append(seen, object)
-		origins = append(origins, o.text(object))
-		return true
-	})
-	return origins
+// assignedValues returns what the i-th name gets: all the values if one call
+// gives them.
+func assignedValues[E any](i int, names []E, values []ast.Expr) []ast.Expr {
+	if len(names) == len(values) {
+		return values[i : i+1]
+	}
+	return values
 }
 
-func (o *goOrigins) text(object types.Object) string {
-	text, ok := o.texts[object]
+// add notes that node gives the variable name a value made from values.
+func (o *goOrigins) add(name ast.Expr, node ast.Node, block *goBlock, info *types.Info, values []ast.Expr) {
+	if name == nil {
+		return
+	}
+	id, ok := ast.Unparen(name).(*ast.Ident)
 	if !ok {
-		var statements []string
-		for _, node := range o.nodes[object] {
-			statements = append(statements, printOrigin(object, node))
-		}
-		text = shortenOrigin(strings.Join(statements, "; "))
-		o.texts[object] = text
+		return
 	}
-	return text
+	object := info.Defs[id]
+	defined := object != nil
+	if !defined {
+		object = info.Uses[id]
+	}
+	if object == nil {
+		return
+	}
+	if field, ok := object.(*types.Var); ok && field.IsField() {
+		return
+	}
+	if object.Pkg() != nil && object.Parent() == object.Pkg().Scope() {
+		if !defined {
+			return // Any function can assign it: only its declaration counts.
+		}
+		values = nil
+	}
+	variable := o.variables[object]
+	if variable == nil {
+		variable = &originVariable{}
+		o.variables[object] = variable
+	}
+	variable.statements = append(variable.statements, &originStatement{
+		order: int(node.Pos()), block: block.extent(),
+		read: func() (string, []*originVariable) {
+			var made []*originVariable
+			if assign, ok := node.(*ast.AssignStmt); ok && assign.Tok != token.ASSIGN && assign.Tok != token.DEFINE {
+				made = append(made, variable) // "s += x" also reads s.
+			}
+			for _, value := range values {
+				made = o.in(value, info, made)
+			}
+			return printOrigin(object, node), made
+		},
+	})
+}
+
+// in adds the variables in expr to known, in the order they appear. The bodies of
+// function literals do not count.
+func (o *goOrigins) in(expr ast.Expr, info *types.Info, known []*originVariable) []*originVariable {
+	ast.Inspect(expr, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.Ident:
+			if variable := o.variables[info.Uses[n]]; variable != nil && !slices.Contains(known, variable) {
+				known = append(known, variable)
+			}
+		}
+		return true
+	})
+	return known
+}
+
+// of returns the origins of the variables in expr. All files must be visited.
+func (o *goOrigins) of(expr ast.Expr, info *types.Info) []string {
+	return originsOf(o.in(expr, info, nil))
+}
+
+// extent is the part of the source that runs only if the block does.
+func (b *goBlock) extent() *originBlock {
+	if b == nil {
+		return &originBlock{0, math.MaxInt}
+	}
+	node := b.node
+	if branch, ok := node.(*ast.IfStmt); ok {
+		node = branch.Body
+		if b.isElse {
+			node = branch.Else
+		}
+	}
+	return &originBlock{int(node.Pos()), int(node.End())}
 }
 
 func printOrigin(object types.Object, node ast.Node) string {

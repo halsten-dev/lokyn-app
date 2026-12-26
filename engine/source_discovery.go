@@ -192,12 +192,6 @@ func (s *goSource) discover(keys *DiscoveredKeys, vars *DiscoveredVars) {
 	}
 
 	origins := newGoOrigins()
-	for _, p := range s.ordered {
-		for _, file := range p.files {
-			origins.add(file, p.info)
-		}
-	}
-
 	var direct []sourceCall
 	callers := make(map[*types.Func][]sourceCall)
 	for _, p := range s.ordered {
@@ -211,6 +205,7 @@ func (s *goSource) discover(keys *DiscoveredKeys, vars *DiscoveredVars) {
 					scope = p.info.Scopes[fn.Type]
 				}
 				inspectBlocks(decl, func(node ast.Node, block *goBlock) {
+					origins.visit(node, block, p.info)
 					call, ok := node.(*ast.CallExpr)
 					if !ok {
 						return
