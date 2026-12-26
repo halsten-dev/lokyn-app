@@ -475,7 +475,7 @@ func TestEditsDuringAScan(t *testing.T) {
 }
 
 func TestConcurrentUse(t *testing.T) {
-	w := openFiles(t, files{"a.go": source(`lokyn.L("a")`, `lokyn.L(x)`), "tr/en.json": `{"a": "A", "b": "B"}`})
+	w := openFiles(t, files{"a.go": source(`lokyn.L("a")`, `lokyn.L(x)`, calls(corrected)), "tr/en.json": `{"a": "A", "b": "B", "Successfuly exported": "x"}`})
 	var all sync.WaitGroup
 	for i := range 4 {
 		all.Go(func() {
@@ -485,8 +485,11 @@ func TestConcurrentUse(t *testing.T) {
 				_ = w.SetText("a", "en", FormOne, fmt.Sprint(i, j))
 				_ = w.CreateKey(engine.Key(fmt.Sprint("k", i, j)), j%2 == 0)
 				_ = w.SetPlural("b", j%2 == 0)
+				w.Renames()
+				_ = w.ConfirmRename(typo, corrected)
 				w.Undo()
 				_ = w.Redo()
+				w.DismissRename("a", "b")
 				w.Keys(FilterMissing, "a")
 				w.Key("a")
 				w.Project()

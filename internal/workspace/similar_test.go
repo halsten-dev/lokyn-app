@@ -3,6 +3,7 @@ package workspace
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,27 @@ func TestSimilarity(t *testing.T) {
 		}
 		if a, b := similarity(test.a, test.b), similarity(test.b, test.a); a != b {
 			t.Errorf("%q, %q: %v one way, %v the other", test.a, test.b, a, b)
+		}
+	}
+}
+
+// The distance with a limit is the same up to it, and above it otherwise.
+func TestEditDistanceLimit(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	text := func() []rune {
+		runes := make([]rune, random.IntN(12))
+		for i := range runes {
+			runes[i] = 'a' + rune(random.IntN(3))
+		}
+		return runes
+	}
+	for range 20_000 {
+		a, b := text(), text()
+		exact := editDistance(a, b, 12)
+		for limit := range 12 {
+			if got := editDistance(a, b, limit); got != exact && (exact <= limit || got <= limit) {
+				t.Fatalf("%q, %q: %d with limit %d, want %d", string(a), string(b), got, limit, exact)
+			}
 		}
 	}
 }

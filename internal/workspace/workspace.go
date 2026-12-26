@@ -46,10 +46,14 @@ type Workspace struct {
 	sources map[string][]byte
 	// seen holds every expression of the scans so far, as it was last found. For one
 	// that is gone, the project file tells neither its type nor its blocks.
-	seen map[engine.Var]engine.DiscoveredVar
+	seen   map[engine.Var]engine.DiscoveredVar
+	places placeChanges
+	// dismissed holds the renames that the user does not want.
+	dismissed map[renamePair]bool
 	history
-	used      *usages // Use usages().
-	index     *index  // Use keyIndex(). To be cleared when onDisk or project changes.
+	used      *usages  // Use usages().
+	index     *index   // Use keyIndex(). To be cleared when onDisk or project changes.
+	renames   *renames // Use renamePairs(). To be cleared when places or dismissed changes.
 	listeners []*func()
 }
 
@@ -124,10 +128,10 @@ func (w *Workspace) Close() error {
 	return nil
 }
 
-// OnChange calls f once after each edit, undo or redo that changed something, and
-// after every Rescan, even one that failed or found nothing new. It runs on the
-// goroutine of that operation. f may use the workspace. A call that is already on
-// its way can still arrive after cancel.
+// OnChange calls f once after each edit, undo, redo or dismissal that changed
+// something, and after every Rescan, even one that failed or found nothing new. It
+// runs on the goroutine of that operation. f may use the workspace. A call that is
+// already on its way can still arrive after cancel.
 func (w *Workspace) OnChange(f func()) (cancel func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -216,6 +220,9 @@ func (w *Workspace) rescan() error {
 			w.found = &stale
 		}
 		return fmt.Errorf("scanning %s: %w; check the folder and scan again", w.project.LocationPath, err)
+	}
+	if w.places.add(w.found, &result) {
+		w.renames = nil
 	}
 	w.found, w.sources = &result, sources
 	for _, v := range result.Vars {

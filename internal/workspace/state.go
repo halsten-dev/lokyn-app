@@ -115,8 +115,10 @@ type field struct {
 type step struct {
 	state *state // The one that undoing or repeating the edit goes to.
 	// removed holds the keys of a RemoveUnused, whose rules apply again when it is
-	// repeated. Other edits that drop a key, such as a rename, leave it empty.
+	// repeated. Other edits that drop a key leave it empty.
 	removed []engine.Key
+	// renamed holds the keys of a ConfirmRename, which is checked again as well.
+	renamed *renamePair
 	// dropped holds the expressions whose decisions went with a decision about
 	// another one. Repeating the edit keeps those that are needed again.
 	dropped []engine.Var
@@ -149,6 +151,12 @@ func (h *history) commit(next *state) {
 func (h *history) commitRemoval(next *state, keys []engine.Key) {
 	h.commit(next)
 	h.undo[len(h.undo)-1].removed = slices.Clone(keys)
+}
+
+// commitRename is commit for a ConfirmRename.
+func (h *history) commitRename(next *state, pair renamePair) {
+	h.commit(next)
+	h.undo[len(h.undo)-1].renamed = &pair
 }
 
 // commitTyping is commit for text typed in f. Typing on in a field is one step,
@@ -188,7 +196,9 @@ func textOf(t engine.Translation, f Form) string {
 func (h *history) move(from, to *[]step) {
 	last := len(*from) - 1
 	taken := (*from)[last]
-	*to = append(*to, step{state: h.current, removed: taken.removed, dropped: taken.dropped})
+	back := taken // With the same marks.
+	back.state = h.current
+	*to = append(*to, back)
 	h.current, h.typing = taken.state, nil
 	*from = slices.Delete(*from, last, last+1)
 }
@@ -224,14 +234,19 @@ func (l *links) withoutStale(vars engine.DiscoveredVars) *links {
 func (l *links) has(v engine.Var) bool { return len(l.keys[v]) > 0 || l.ignored[v] }
 
 // keepOnRedo adds the current decision about v to the steps to repeat, up to one
-// that has its own.
+// that has its own. Those from a rename on get the new key in it.
 func (h *history) keepOnRedo(v engine.Var) {
+	from := h.current.links
 	known := make(map[*links]*links) // Most states share theirs.
 	for i := len(h.redo) - 1; i >= 0 && !h.redo[i].state.links.has(v); i-- {
 		s := h.redo[i].state
+		if pair := h.redo[i].renamed; pair != nil {
+			from = from.renamed(*pair)
+			clear(known) // The states before the rename may share their links.
+		}
 		kept, ok := known[s.links]
 		if !ok {
-			kept = s.links.withDecision(v, h.current.links)
+			kept = s.links.withDecision(v, from)
 			known[s.links] = kept
 		}
 		// Not changed inside the state, which may be the saved one: they now differ.
@@ -267,9 +282,10 @@ func (w *Workspace) Undo() bool {
 }
 
 // Redo repeats the last step taken back. A removal of unused keys is checked again,
-// since the code can have changed: if it is refused, with ErrLocked or
-// ErrNotUnused, nothing changes and the step stays for later. A link made from an
-// earlier decision keeps that one if another expression can need it by now.
+// since the code can have changed, and so is a rename: if it is refused, with
+// ErrLocked, ErrNotUnused or ErrRenameOutdated, nothing changes and the step stays
+// for later. A link made from an earlier decision keeps that one if another
+// expression can need it by now.
 func (w *Workspace) Redo() error {
 	return w.change(func() (bool, error) {
 		if len(w.redo) == 0 {
@@ -281,6 +297,11 @@ func (w *Workspace) Redo() error {
 			}
 		}
 		next := w.redo[len(w.redo)-1]
+		if next.renamed != nil {
+			if err := w.checkRename(*next.renamed); err != nil {
+				return false, err
+			}
+		}
 		for _, v := range next.dropped {
 			if !w.canDrop(w.projectWith(next.state.links), v) {
 				w.keepOnRedo(v)

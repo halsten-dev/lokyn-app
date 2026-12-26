@@ -47,11 +47,17 @@ func editDistance(a, b []rune, limit int) int {
 		row[j] = j
 	}
 	for i, r := range a {
-		diagonal, lowest := row[0], i+1
-		row[0] = i + 1
-		for j, s := range b {
+		// Further from the diagonal, every distance is above limit.
+		from, to := max(0, i-limit), min(len(b), i+limit+1)
+		diagonal := row[from]
+		row[from] = limit + 1
+		if from == 0 {
+			row[from] = i + 1
+		}
+		lowest := row[from]
+		for j := from; j < to; j++ {
 			distance := diagonal
-			if r != s {
+			if r != b[j] {
 				distance = 1 + min(diagonal, row[j], row[j+1])
 			}
 			diagonal, row[j+1] = row[j+1], distance
