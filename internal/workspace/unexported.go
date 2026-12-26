@@ -48,6 +48,9 @@ func (w *Workspace) Unexported() Unexported {
 	names := w.storedLinks(w.saved.links)
 	maps.Copy(names, w.storedLinks(w.current.links))
 	for _, edit := range all.Links {
+		if sameDecision(edit.Loaded, edit.Link) {
+			continue // Only a rename makes it an edit.
+		}
 		name := names[edit.Var]
 		u.Expressions = append(u.Expressions, fmt.Sprintf("%s (%s)", name.Expression, name.File))
 	}

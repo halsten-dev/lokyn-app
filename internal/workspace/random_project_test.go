@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ type projectModel struct {
 	rand   *rand.Rand
 	root   string
 	n      int
-	gone   map[engine.Key]bool // Keys that need not be there while they have no text.
+	gone   map[engine.Key]bool // Keys that need not be there while, or once, they have no text.
 	log    []string
 	counts map[string]int
 }
@@ -70,21 +71,68 @@ func (m *projectModel) require(want map[string]string) {
 	}
 }
 
-// requireTexts is require for texts only, which can also be among those that were left out.
-func (m *projectModel) requireTexts(want map[string]string) {
+// requireNamed is require for a draft that did not fit: every form of a text and every decision
+// is there, or among what was left out.
+func (m *projectModel) requireNamed(want map[string]string) {
 	m.t.Helper()
 	got, left := m.shown(), fmt.Sprint(m.w.LeftOut())
 	for name, text := range want {
-		kind, _, _ := strings.Cut(name, " ")
-		if kind != "key" && kind != "expression" && got[name] != text && !strings.Contains(left, strings.Split(text, `"`)[1]) {
-			m.failf("%s: %s, want %s; left out %s", name, got[name], text, left)
+		kind, rest, _ := strings.Cut(name, " ")
+		switch {
+		case kind == "key" || got[name] == text:
+		case kind == "expression":
+			if !strings.Contains(left, "link of "+string(expression(m.t, m.w, rest).Var)) {
+				m.failf("%s: %s, want %s; left out %s", name, got[name], text, left)
+			}
+		default:
+			for i, form := range strings.Split(text, `"`) {
+				if i%2 == 1 && !strings.Contains(got[name], `"`+form+`"`) && !strings.Contains(left, `"`+form+`"`) && form != "" {
+					m.failf("%s: %s, want %s; left out %s", name, got[name], text, left)
+				}
+			}
 		}
+	}
+}
+
+// untouched returns the texts of the project that the pending draft holds too, but not as edits.
+func (m *projectModel) untouched() map[string]string {
+	draft, all := m.w.draft.pending, map[string]string{}
+	for name, text := range m.shown() {
+		lang, key, _ := strings.Cut(name, " ")
+		_, carried := draft.Carried[engine.Key(key)][engine.Lang(lang)]
+		if carried && !slices.ContainsFunc(draft.Keys, func(e keyEdit) bool {
+			return e.Key == engine.Key(key) || e.RenamedFrom != nil && *e.RenamedFrom == engine.Key(key)
+		}) {
+			all[name] = text
+		}
+	}
+	return all
+}
+
+// countLeftOut tells why something new was left out.
+func (m *projectModel) countLeftOut(before []LeftOut) {
+	for _, l := range m.w.LeftOut() {
+		if slices.ContainsFunc(before, func(other LeftOut) bool { return reflect.DeepEqual(l, other) }) {
+			continue
+		}
+		why := "texts displaced"
+		switch {
+		case l.RenamedFrom != nil:
+			row, _, there := m.w.row(*l.RenamedFrom)
+			why = fmt.Sprintf("rename refused: old key there %v, unused %v", there, row.Unused)
+		case l.Var != "":
+			why = "decision not repeated"
+		case len(l.Texts) == 0:
+			why = fmt.Sprintf("removal refused: locked %v", m.w.removalLock() != Unlocked)
+		}
+		m.counts[why]++
 	}
 }
 
 func (m *projectModel) forget() {
 	for _, row := range m.w.Keys(FilterAll, "") {
-		if d, _ := m.w.Key(row.Key); !slices.ContainsFunc(d.Translations, hasText) {
+		d, _ := m.w.Key(row.Key)
+		if e := m.w.current.keys[row.Key]; !slices.ContainsFunc(d.Translations, hasText) || e != nil && e.manual {
 			m.gone[row.Key] = true
 		}
 	}
@@ -126,7 +174,8 @@ func (m *projectModel) update() {
 // restart opens the project again. If branch is true, the project file has other settings
 // then, and the user puts them back before restoring.
 func (m *projectModel) restart(branch bool) {
-	want, p := m.shown(), m.w.Project()
+	want, p, before := m.shown(), m.w.Project(), m.w.LeftOut()
+	along := false // Whether texts of another folder came along.
 	flush(m.t, m.w)
 	path := m.w.draft.path
 	m.w.Abandon()
@@ -134,8 +183,9 @@ func (m *projectModel) restart(branch bool) {
 	var missing []engine.Lang
 	if branch {
 		dir, langs := p.ExportDir, slices.Clone(p.ManagedLanguages)
-		if m.rand.IntN(3) > 0 {
-			dir = "away"
+		if n := m.rand.IntN(5); n > 0 {
+			dir = []string{"away", "away", "tr", "other"}[n-1]
+			along = dir != "away" && dir != p.ExportDir
 		}
 		if i := m.rand.IntN(len(langs)); dir != "away" || m.rand.IntN(2) == 0 {
 			missing, langs = langs[i:i+1], slices.Delete(slices.Clone(langs), i, i+1)
@@ -174,15 +224,27 @@ func (m *projectModel) restart(branch bool) {
 	}
 	if info, ok := m.w.Draft(); ok {
 		m.counts["restored"]++
+		newer := m.untouched()
 		err := m.w.RestoreSeen(info)
+		if now := m.shown(); err == nil || errors.Is(err, ErrDraftIncomplete) {
+			for name, text := range newer {
+				if now[name] != text {
+					m.failf("%s: %s, but the project had %s, which the user did not edit", name, now[name], text)
+				}
+			}
+		}
 		if errors.Is(err, ErrDraftIncomplete) {
-			// The rules can refuse to repeat a rename or removal. It is told, and every text has
-			// to be there all the same.
+			// The rules can refuse to repeat a rename or removal, or there are other texts.
 			m.counts["restored in part"]++
-			m.requireTexts(want)
+			m.countLeftOut(before)
+			m.requireNamed(want)
 			return
 		}
 		must(m.t, err)
+	}
+	if along { // With keys that were not there before.
+		m.requireNamed(want)
+		return
 	}
 	m.require(want)
 }
@@ -192,8 +254,8 @@ func (m *projectModel) step() {
 	key := rows[m.rand.IntN(len(rows))].Key
 	langs := m.w.Project().ManagedLanguages
 	x := expression(m.t, m.w, "x").Var
-	action := []string{"text", "text", "text", "empty", "plural", "singular", "create", "remove", "rename", "link", "ignore", "undo", "redo",
-		"export", "settings", "settings", "restart", "restart", "branch"}[m.rand.IntN(19)]
+	action := []string{"text", "text", "text", "empty", "plural", "singular", "create", "remove", "rename", "link", "ignore", "reset", "undo", "redo",
+		"export", "settings", "settings", "restart", "restart", "branch"}[m.rand.IntN(20)]
 	m.n++
 	m.log = append(m.log, fmt.Sprintf("%s %q", action, key))
 	var err error // Edits that are refused change nothing, which is as good.
@@ -214,6 +276,8 @@ func (m *projectModel) step() {
 		err = linkShown(m.w, x, engine.Keys{key})
 	case "ignore":
 		err = ignoreShown(m.w, x)
+	case "reset":
+		err = resetShown(m.w, x)
 	case "undo":
 		m.w.Undo()
 	case "redo":
@@ -246,6 +310,9 @@ func TestRandomProjects(t *testing.T) {
 				"tr/en.json":    `{"a": "A", "` + typo + `": "T", "old": {"One": "1", "Few": "2", "Other": "3"}}`,
 				"tr/fr.json":    `{"p": "P"}`,
 				"other/en.json": `{"a": "other", "p": {"One": "one", "Other": "many"}}`})
+			if seed%2 == 1 {
+				link(t, root, "x", typo) // Which has to change before the rename.
+			}
 			m := &projectModel{t: t, w: openDraft(t, root, t.TempDir()), rand: rand.New(rand.NewPCG(seed, 1)), root: root,
 				gone: map[engine.Key]bool{}, counts: counts}
 			for range 40 {

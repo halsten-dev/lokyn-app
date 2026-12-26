@@ -124,17 +124,17 @@ func noKey() string { return lokyn.L("There is no DeepL key. Enter one in the se
 // message tells the user what happened and what to do next. Every error that is shown
 // goes through it.
 func message(err error) string {
-	// First, since what it wraps only tells why.
-	var rollback *engine.RollbackError
-	if errors.As(err, &rollback) {
-		return rollbackText(rollback)
-	}
 	// about adds what the layers in between have said about inner, such as the key or the file.
 	about := func(text string, inner error) string {
 		if err.Error() == inner.Error() {
 			return text
 		}
 		return text + "\n" + detail(err)
+	}
+	// First, since what it wraps only tells why.
+	var rollback *engine.RollbackError
+	if errors.As(err, &rollback) {
+		return about(rollbackText(rollback), rollback)
 	}
 	var language *engine.LanguageError
 	if errors.As(err, &language) {
@@ -381,6 +381,10 @@ func leftOutText(l workspace.LeftOut) string {
 			}
 		}
 		return text
+	case l.Ignored:
+		return fmt.Sprintf(lokyn.L("The decision to ignore %s"), l.Var)
+	case len(l.Keys) > 0:
+		return fmt.Sprintf(lokyn.L("The link of %s to these keys: %s"), l.Var, fmt.Sprintf("%q", l.Keys))
 	case l.Var != "":
 		return fmt.Sprintf(lokyn.L("The removal of the link of %s"), l.Var)
 	}

@@ -418,38 +418,55 @@ func (w *Workspace) leftOut() []LeftOut {
 }
 
 // carry brings back the texts that came along to a folder without files, for the
-// languages that still have none. They are no edit, so there is no way back to before. It
-// returns the others that differ from what the files hold, unless the draft edits them.
+// languages that still have none. They are no edit, so there is no way back to before. A
+// file counts more, and so do other texts that came along since: they can be newer. The
+// result has what the draft held instead, as far as the edits that follow do not cover it.
 func (w *Workspace) carry(draft *draftFile) (left []LeftOut) {
-	touched := func(key engine.Key, lang engine.Lang) bool {
-		return slices.ContainsFunc(draft.Keys, func(e keyEdit) bool {
-			return (e.Key == key || e.RenamedFrom != nil && *e.RenamedFrom == key) &&
-				slices.ContainsFunc(e.Texts, func(t textEdit) bool { return t.Lang == lang })
-		})
-	}
 	next := &state{keys: maps.Clone(w.base.keys), links: w.base.links}
-	carried := false
+	carried, displaced := false, make(map[engine.Key][]engine.Translation)
 	for _, key := range slices.Sorted(maps.Keys(draft.Carried)) {
-		out := LeftOut{Key: key}
 		for _, lang := range w.project.ManagedLanguages {
 			t, ok := draft.Carried[key][lang]
+			now := w.base.keys[key].textIn(lang)
 			switch {
-			case !ok:
-			case !slices.Contains(w.present, lang):
+			case !ok || sameText(&t, now):
+			case !slices.Contains(w.present, lang) && (now == nil || !hasText(*now)):
 				next.keys[key] = next.keys[key].withText(t)
 				carried = true
-			case hasText(t) && !sameText(&t, w.base.keys[key].textIn(lang)) && !touched(key, lang):
-				out.Texts = append(out.Texts, t)
+			default:
+				if name, lost := draft.lostText(key, t, now); hasText(lost) {
+					displaced[name] = append(displaced[name], lost)
+				}
 			}
 		}
-		if len(out.Texts) > 0 {
-			left = append(left, out)
-		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(displaced)) {
+		left = append(left, LeftOut{Key: key, Texts: displaced[key]})
 	}
 	if carried {
 		w.current, w.base, w.undo, w.redo, w.typing = next, next, nil, nil, nil
 	}
 	return left
+}
+
+// lostText returns what the user had of the carried text t of key, and the key that had it, if
+// the edits do not bring all of it back over now. Else the text is empty.
+func (d *draftFile) lostText(key engine.Key, t engine.Translation, now *engine.Translation) (engine.Key, engine.Translation) {
+	for _, e := range d.Keys {
+		if e.Key != key && (e.RenamedFrom == nil || *e.RenamedFrom != key) {
+			continue
+		}
+		for _, edit := range e.Texts {
+			switch {
+			case edit.Lang != t.Lang:
+			case edit.Text == nil || sameText(mergeText(edit.Loaded, edit.Text, now), edit.Text):
+				return e.Key, engine.Translation{}
+			default:
+				return e.Key, *edit.Text
+			}
+		}
+	}
+	return key, t
 }
 
 // carriedTexts returns the texts of base that saved does not have.

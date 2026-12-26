@@ -39,6 +39,9 @@ type textEdit struct {
 type linkEdit struct {
 	Var          engine.Var
 	Loaded, Link *decision // Nil if there is none.
+	// Renamed means that the renames alone lead from Loaded to Link. The user may have decided
+	// the same, for example to make the rename possible.
+	Renamed bool `json:",omitempty"`
 }
 
 // decision is what the user decided about an expression.
@@ -64,9 +67,14 @@ func sameLink(a, b *decision) bool {
 	return slices.Equal(a.Keys, b.Keys) && a.Ignored == b.Ignored
 }
 
+func sameDecision(a, b *decision) bool {
+	return sameLink(a, b) && (a == nil || a.Fingerprint == b.Fingerprint)
+}
+
 // diff returns the edits that lead from base to next. used has the keys in use.
 func diff(base, next *state, langs []engine.Lang, used map[engine.Key]*usage) edits {
 	var e edits
+	original := base.links
 	origins := make(map[engine.Key]*engine.Key)
 	for _, key := range slices.Sorted(maps.Keys(next.keys)) {
 		if old, ok := next.renameSince(base, key); ok {
@@ -101,11 +109,13 @@ func diff(base, next *state, langs []engine.Lang, used map[engine.Key]*usage) ed
 		}
 	}
 
-	if base.links == next.links {
+	// Compared with those before the renames: a decision that made a rename possible can look
+	// like its result.
+	if original == next.links {
 		return e
 	}
 	variables := make(map[engine.Var]bool)
-	for _, l := range []*links{base.links, next.links} {
+	for _, l := range []*links{original, next.links} {
 		for v := range l.keys {
 			variables[v] = true
 		}
@@ -117,21 +127,26 @@ func diff(base, next *state, langs []engine.Lang, used map[engine.Key]*usage) ed
 		}
 	}
 	for _, v := range slices.Sorted(maps.Keys(variables)) {
-		before, after := base.links.decision(v), next.links.decision(v)
-		if !sameLink(before, after) || before != nil && before.Fingerprint != after.Fingerprint {
-			e.Links = append(e.Links, linkEdit{v, before, after})
+		before, after := original.decision(v), next.links.decision(v)
+		renamed := sameDecision(base.links.decision(v), after)
+		if !renamed || !sameDecision(before, after) { // Also if it is the old one again after a rename.
+			e.Links = append(e.Links, linkEdit{v, before, after, renamed})
 		}
 	}
 	return e
 }
 
 // LeftOut is an edit of a draft that could not be restored: a rename if RenamedFrom is
-// set, else the removal of the decision about Var if that is set, else texts of Key that no
-// file has if there are Texts, else the removal of Key. It is only information and never applied again, since newer edits may follow.
+// set, else the decision about Var if that is set, else texts of Key that no file has if there
+// are Texts, else the removal of Key. It is only information and never applied again, since
+// newer edits may follow.
 type LeftOut struct {
 	Key         engine.Key  `json:",omitempty"`
 	RenamedFrom *engine.Key `json:",omitempty"`
 	Var         engine.Var  `json:",omitempty"`
+	// Keys and Ignored are the decision about Var. Without them, it was to have none.
+	Keys    engine.Keys `json:",omitempty"`
+	Ignored bool        `json:",omitempty"`
 	// Texts holds those that had no place, as the file has others or none.
 	Texts []engine.Translation `json:",omitempty"`
 }
@@ -153,6 +168,10 @@ func (l LeftOut) String() string {
 			}
 		}
 		return text
+	case l.Ignored:
+		return fmt.Sprintf("link of %s, to ignore it", l.Var)
+	case len(l.Keys) > 0:
+		return fmt.Sprintf("link of %s to %q", l.Var, l.Keys)
 	case l.Var != "":
 		return fmt.Sprintf("removal of the link of %s", l.Var)
 	}
@@ -165,6 +184,7 @@ func (l LeftOut) clone() LeftOut {
 		from := *l.RenamedFrom
 		l.RenamedFrom = &from
 	}
+	l.Keys = slices.Clone(l.Keys)
 	l.Texts = slices.Clone(l.Texts)
 	for i := range l.Texts {
 		l.Texts[i].Extra = maps.Clone(l.Texts[i].Extra)
@@ -189,11 +209,19 @@ func (s *state) renameSince(base *state, key engine.Key) (engine.Key, bool) {
 }
 
 // apply makes the edits on top of the current state, in several undo steps if there
-// are renames or removals, whose rules apply again when they are repeated. A rename
+// are renames or removals, whose rules apply again when they are repeated. The decisions
+// about expressions come first, since they can be what made a rename possible. A rename
 // or removal that those rules forbid by now is left out, but no text is. The result
 // has what was left out.
 func (w *Workspace) apply(e edits) (left []LeftOut) {
 	langs := w.project.ManagedLanguages
+	first, later := beforeRenames(e)
+	links, left := w.current.links.with(first)
+	if !maps.EqualFunc(links.keys, w.current.links.keys, slices.Equal) || !maps.Equal(links.ignored, w.current.links.ignored) ||
+		!maps.Equal(links.fingerprints, w.current.links.fingerprints) {
+		w.commit(&state{keys: w.current.keys, links: w.withoutStale(links)})
+	}
+
 	alone := make(map[engine.Key]bool) // Keys whose rename was left out, and whether the old one is there.
 	for _, edit := range e.Keys {
 		if edit.RenamedFrom == nil {
@@ -208,7 +236,8 @@ func (w *Workspace) apply(e edits) (left []LeftOut) {
 	}
 
 	next := &state{keys: maps.Clone(w.current.keys)}
-	next.links, left = w.current.links.with(e.Links)
+	again, stayed := w.current.links.with(later)
+	next.links, left = w.withoutStale(again), append(left, stayed...)
 	for _, edit := range e.Keys {
 		if edit.Removed {
 			continue
@@ -227,10 +256,6 @@ func (w *Workspace) apply(e edits) (left []LeftOut) {
 		if oldIsThere || len(out.Texts) > 0 {
 			left = append(left, out)
 		}
-	}
-	if len(w.found.Broken) == 0 {
-		// Else an expression that gets the ID of one that is gone could be settled.
-		next.links = next.links.withoutStale(w.found.Vars)
 	}
 	if !diff(w.current, next, langs, nil).empty() {
 		w.commit(next)
@@ -253,6 +278,38 @@ func (w *Workspace) apply(e edits) (left []LeftOut) {
 		w.commitRemoval(next, removed)
 	}
 	return left
+}
+
+// withoutStale forgets the code of decisions about expressions that are gone. Else one that gets
+// the ID of such an expression could be settled.
+func (w *Workspace) withoutStale(l *links) *links {
+	if len(w.found.Broken) > 0 {
+		return l
+	}
+	return l.withoutStale(w.found.Vars)
+}
+
+// beforeRenames returns the decisions of e to apply before its renames, and those to apply
+// again after them: a link to the old key of a rename, made after it, would prevent it. It
+// has the new key until then.
+func beforeRenames(e edits) (first, later []linkEdit) {
+	for _, edit := range e.Links {
+		if edit.Link != nil {
+			before := &links{keys: map[engine.Var]engine.Keys{edit.Var: edit.Link.Keys}}
+			for _, key := range e.Keys {
+				if key.RenamedFrom != nil {
+					before = before.renamed(renamePair{*key.RenamedFrom, key.Key})
+				}
+			}
+			if keys := before.keys[edit.Var]; !slices.Equal(keys, edit.Link.Keys) {
+				later = append(later, edit)
+				link := *edit.Link
+				link.Keys, edit.Link = keys, &link
+			}
+		}
+		first = append(first, edit)
+	}
+	return first, later
 }
 
 // applyTo returns the entry of the key, which may be nil, with the edit. If alone is
@@ -303,16 +360,21 @@ func (k keyEdit) sameAsLoaded(e *entry, langs []engine.Lang) bool {
 	return !slices.ContainsFunc(langs, func(lang engine.Lang) bool { return !sameText(e.textIn(lang), loaded[lang]) })
 }
 
-// with returns l with the edits. A decision that was removed stays if it is not the
-// one from before, and is returned as well.
+// with returns l with the edits. If the decision by now is neither the one from before nor
+// the one of the edit, it stays if the edit removed it or may come from a rename only. Such an
+// edit is returned as well.
 func (l *links) with(all []linkEdit) (next *links, left []LeftOut) {
 	if len(all) == 0 {
 		return l, nil
 	}
 	next = &links{keys: maps.Clone(l.keys), ignored: maps.Clone(l.ignored), fingerprints: maps.Clone(l.fingerprints)}
 	for _, edit := range all {
-		if edit.Link == nil && !sameLink(edit.Loaded, l.decision(edit.Var)) {
-			if l.has(edit.Var) {
+		if now := l.decision(edit.Var); (edit.Link == nil || edit.Renamed) && !sameLink(edit.Loaded, now) {
+			switch {
+			case sameLink(edit.Link, now):
+			case edit.Link != nil:
+				left = append(left, LeftOut{Var: edit.Var, Keys: edit.Link.Keys, Ignored: edit.Link.Ignored})
+			case l.has(edit.Var):
 				left = append(left, LeftOut{Var: edit.Var})
 			}
 			continue

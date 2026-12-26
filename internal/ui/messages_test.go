@@ -48,7 +48,7 @@ func TestMessageOfAFailedRollback(t *testing.T) {
 	denied := &fs.PathError{Op: "remove", Path: "/shop/tr/fr.json", Err: os.ErrPermission}
 	text := message(fmt.Errorf("export: %w", &engine.RollbackError{Cause: errors.New("/shop/tr/de.json: disk full"), Files: []engine.NotRestored{
 		{Path: "/shop/tr/fr.json", Err: denied}, {Path: "/shop/tr/en.json", Backup: "/shop/tr/.lokyn-backup-1", Err: denied}}}))
-	for _, part := range []string{"mix of old and new", "Delete /shop/tr/fr.json", "Copy /shop/tr/.lokyn-backup-1 over /shop/tr/en.json", "disk full", "Your edits are kept"} {
+	for _, part := range []string{"mix of old and new", "Delete /shop/tr/fr.json", "Copy /shop/tr/.lokyn-backup-1 over /shop/tr/en.json", "disk full", "Your edits are kept", "Details: export: "} {
 		if !strings.Contains(text, part) {
 			t.Errorf("%q lacks %q", text, part)
 		}
@@ -62,6 +62,7 @@ func TestMessagesKeepTheOuterMeaning(t *testing.T) {
 		&fs.PathError{Op: "open", Path: "/x", Err: os.ErrPermission}, &fs.PathError{Op: "open", Path: "/x", Err: os.ErrNotExist},
 		&engine.LanguageError{Language: "x"}, &notFolderError{"/x"}, workspace.ErrUnexported, deepl.ErrBusy,
 		&workspace.DraftLanguagesError{Languages: []engine.Lang{"fr"}},
+		&engine.RollbackError{Cause: errors.New("disk full"), Files: []engine.NotRestored{{Path: "/x", Err: os.ErrPermission}}},
 	} {
 		if text := message(fmt.Errorf("the draft is not saved: %w", inner)); !strings.Contains(text, "the draft is not saved") {
 			t.Errorf("%v: %q", inner, text)
@@ -74,6 +75,7 @@ func TestLeftOutText(t *testing.T) {
 	for want, l := range map[string]workspace.LeftOut{
 		`en: "Text"`: {Key: "b", Texts: []engine.Translation{{Lang: "en", OneValue: "Text"}}},
 		`"b"`:        {Key: "b"}, "x@1": {Var: "x@1"},
+		`x@1 to these keys: ["a" "b"]`: {Var: "x@1", Keys: engine.Keys{"a", "b"}}, "ignore x@1": {Var: "x@1", Keys: engine.Keys{"a"}, Ignored: true},
 		`"a" to "b"`: {Key: "b", RenamedFrom: &from},
 		`fr: "Un" / "Autres" / few: "Peu"`: {Key: "b", RenamedFrom: &from, Texts: []engine.Translation{
 			{Lang: "fr", IsPlural: true, OneValue: "Un", OtherValue: "Autres", Extra: map[string]string{"few": "Peu"}}}},
