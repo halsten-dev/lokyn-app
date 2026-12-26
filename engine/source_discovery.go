@@ -230,7 +230,7 @@ func (s *goSource) discover(ctx context.Context, keys *DiscoveredKeys, vars *Dis
 	var trace func(ast.Expr, sourceCall, bool, int)
 	trace = func(expr ast.Expr, context sourceCall, plural bool, depth int) {
 		if value := context.info.Types[expr].Value; value != nil && value.Kind() == constant.String {
-			appendDiscoveredKey(keys, constant.StringVal(value), plural, nil, s.location(expr, context))
+			appendDiscoveredKey(keys, constant.StringVal(value), plural, nil, s.location(expr, context, plural))
 			return
 		}
 		if index := parameterIndex(expr, context); index >= 0 && depth < maxWrapperDepth {
@@ -258,7 +258,7 @@ func (s *goSource) discover(ctx context.Context, keys *DiscoveredKeys, vars *Dis
 		position := s.fset.Position(expr.Pos())
 		file := relativeSourcePath(s.root, position.Filename)
 		scope := expressionScope(expr, context)
-		use := s.location(expr, context)
+		use := s.location(expr, context, plural)
 		use.Origin = origins.of(expr, context.info)
 		appendDiscoveredVar(vars, DiscoveredVar{
 			Var: goVar(file, scope, text.String()), Expression: text.String(), File: file,
@@ -276,12 +276,12 @@ func (s *goSource) discover(ctx context.Context, keys *DiscoveredKeys, vars *Dis
 }
 
 // location is where expr, an argument of call, is written.
-func (s *goSource) location(expr ast.Expr, call sourceCall) Location {
+func (s *goSource) location(expr ast.Expr, call sourceCall, plural bool) Location {
 	// Unadjusted: a //line comment must not lead away from the scanned file.
 	position := s.fset.PositionFor(expr.Pos(), false)
 	return Location{
 		File: relativeSourcePath(s.root, position.Filename), Line: position.Line, Column: position.Column,
-		Context: call.block.context(),
+		Context: call.block.context(), Plural: plural,
 	}
 }
 

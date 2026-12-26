@@ -618,4 +618,14 @@ func TestTranslateRejectedTellsWhy(t *testing.T) {
 	if reason := result.Rejected[1].Err.Error(); !strings.Contains(reason, "empty") {
 		t.Errorf("reason for a blank answer = %q", reason)
 	}
+	for i, want := range []error{deepl.ErrPlaceholder, ErrNoTranslation} {
+		var langs []engine.Lang
+		for _, r := range result.Rejected[i].Reasons() {
+			langs = append(langs, r.Lang)
+			requireError(t, r, want)
+		}
+		if !slices.Equal(langs, []engine.Lang{"de", "fr"}) {
+			t.Errorf("reasons for %q", langs)
+		}
+	}
 }

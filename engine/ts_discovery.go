@@ -304,20 +304,20 @@ func (f *typeScriptFile) call(i int, plural bool) {
 	expression := bytes.TrimSpace(f.src[argument:expressionEnd(f.src, argument)])
 	if len(expression) > 0 {
 		f.uses = append(f.uses, expressionUse{
-			string(expression), plural, f.location(argument), f.headers.origins.use(expression),
+			string(expression), plural, f.location(argument, plural), f.headers.origins.use(expression),
 		})
 	}
 }
 
 // location describes the argument at i, which is past every earlier one.
-func (f *typeScriptFile) location(i int) Location {
+func (f *typeScriptFile) location(i int, plural bool) Location {
 	skipped := f.src[f.lineOffset:i]
 	if last := bytes.LastIndexByte(skipped, '\n'); last >= 0 {
 		f.line += bytes.Count(skipped, []byte{'\n'})
 		f.lineStart = f.lineOffset + last + 1
 	}
 	f.lineOffset = i
-	return Location{File: f.file, Line: f.line, Column: i - f.lineStart + 1, Context: f.headers.context()}
+	return Location{File: f.file, Line: f.line, Column: i - f.lineStart + 1, Context: f.headers.context(), Plural: plural}
 }
 
 // literalKey records a call whose first argument, starting at i, is a string or
@@ -345,7 +345,7 @@ func (f *typeScriptFile) literalKey(i int, plural bool) bool {
 	if after := skipSpace(src, end); after >= len(src) || (src[after] != ',' && src[after] != ')') {
 		return false
 	}
-	appendDiscoveredKey(f.keys, unescapeTypeScript(src[i+1:end-1]), plural, nil, f.location(i))
+	appendDiscoveredKey(f.keys, unescapeTypeScript(src[i+1:end-1]), plural, nil, f.location(i, plural))
 	return true
 }
 

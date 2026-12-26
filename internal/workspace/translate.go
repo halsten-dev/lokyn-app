@@ -17,7 +17,8 @@ var (
 	// ErrTranslating refuses a second translation job.
 	ErrTranslating = errors.New("a translation is already running; wait for it or cancel it")
 
-	errNoTranslation = errors.New("the service answered with an empty text; translate it by hand")
+	// ErrNoTranslation is about one text only, like deepl.ErrText.
+	ErrNoTranslation = errors.New("the service answered with an empty text; translate it by hand")
 )
 
 // TranslateResult tells what a translation job did, also when it failed.
@@ -33,6 +34,36 @@ type TranslateResult struct {
 type Rejection struct {
 	Key engine.Key
 	Err error // Names every language concerned.
+}
+
+// RejectedLanguage tells why a text was not translated to a language.
+type RejectedLanguage struct {
+	Lang engine.Lang
+	Err  error
+}
+
+func (r *RejectedLanguage) Error() string {
+	return fmt.Sprintf("translating to %q: %s", r.Lang, r.Err)
+}
+
+func (r *RejectedLanguage) Unwrap() error { return r.Err }
+
+// Reasons takes Err apart.
+func (r Rejection) Reasons() []*RejectedLanguage {
+	var all []*RejectedLanguage
+	var add func(err error)
+	add = func(err error) {
+		switch err := err.(type) {
+		case *RejectedLanguage:
+			all = append(all, err)
+		case interface{ Unwrap() []error }:
+			for _, part := range err.Unwrap() {
+				add(part)
+			}
+		}
+	}
+	add(r.Err)
+	return all
 }
 
 // SetTranslator replaces the translator, also by nil. A running job keeps its own.
@@ -188,7 +219,7 @@ func (j *job) translateKey(ctx context.Context, was KeyRow) error {
 		case errors.Is(err, deepl.ErrPlaceholder), errors.Is(err, deepl.ErrText),
 			err == nil && strings.TrimSpace(text) == "": // Text is never replaced by nothing.
 			if err == nil {
-				err = errNoTranslation
+				err = ErrNoTranslation
 			}
 			j.reject(f, err)
 		case err != nil:
@@ -217,7 +248,7 @@ func (j *job) keep(mains []fill, wanted bool) {
 // reject notes why a text was not translated. Both forms of a plural often fail for
 // the same reason, which is noted once.
 func (j *job) reject(f field, err error) {
-	err = fmt.Errorf("translating to %q: %w", f.lang, err)
+	err = &RejectedLanguage{f.lang, err}
 	i := slices.IndexFunc(j.result.Rejected, func(r Rejection) bool { return r.Key == f.key })
 	if i < 0 {
 		j.result.Rejected = append(j.result.Rejected, Rejection{f.key, err})

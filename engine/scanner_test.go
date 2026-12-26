@@ -262,11 +262,33 @@ func TestVarUsesListsEveryUse(t *testing.T) {
 		"a.ts": "function a(status){ t(status) }\nfunction b(status){ t(status) }\n",
 	})
 	want := []Location{
-		{"a.ts", 1, 23, []string{"function a(status)"}, nil},
-		{"a.ts", 2, 23, []string{"function b(status)"}, nil},
+		{"a.ts", 1, 23, []string{"function a(status)"}, nil, false},
+		{"a.ts", 2, 23, []string{"function b(status)"}, nil, false},
 	}
 	if len(result.Vars) != 1 || !reflect.DeepEqual(result.Vars[0].Uses, want) {
 		t.Fatalf("vars = %+v, want uses %+v", result.Vars, want)
+	}
+}
+
+func TestUsesTellTheirType(t *testing.T) {
+	result := scanSources(t, map[string]string{
+		"a.go": goHeader + "func f(x string) {\n\tlokyn.P(\"key\", 2)\n\tlokyn.L(\"key\")\n\tlokyn.P(x, 2)\n\tlokyn.L(x)\n}\n",
+		"b.ts": "tp(\"key\", 2); t(\"key\"); function f(x) { tp(x, 2); t(x) }\n",
+	})
+	types := func(uses []Location) (all []bool) {
+		for _, use := range uses {
+			all = append(all, use.Plural)
+		}
+		return all
+	}
+	requireKeys(t, result, "key")
+	if got := types(result.Keys[0].Uses); !slices.Equal(got, []bool{true, false, true, false}) {
+		t.Errorf("key: plural = %v", got)
+	}
+	for _, v := range result.Vars {
+		if got := types(v.Uses); !slices.Equal(got, []bool{true, false}) {
+			t.Errorf("%s in %s: plural = %v", v.Expression, v.File, got)
+		}
 	}
 }
 

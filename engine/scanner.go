@@ -38,6 +38,7 @@ type Location struct {
 	// from: the declaration and assignments of each. An identifier without a known
 	// one has no entry, and neither do keys. It ignores what Context ignores.
 	Origin []string
+	Plural bool // Used with a number.
 }
 
 // BrokenFile is a file or folder that could not be read or parsed.

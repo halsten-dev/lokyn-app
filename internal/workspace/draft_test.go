@@ -670,6 +670,27 @@ func TestCloseFailsAndIsTriedAgain(t *testing.T) {
 	})
 }
 
+func TestSaveDraftAtOnce(t *testing.T) {
+	root, dir := newProject(t, files{"a.go": source(`lokyn.L("a")`)}), t.TempDir()
+	w, err := Open(root, Options{DraftDir: dir})
+	must(t, err)
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	must(t, w.SaveDraft())
+	w.Abandon() // As if the process had ended.
+	w, err = Open(root, Options{DraftDir: dir})
+	must(t, err)
+	must(t, w.RestoreDraft())
+	requireTexts(t, w, "a", "en=A fr=")
+	must(t, w.Close())
+
+	w = open(t, root) // No folder for drafts.
+	must(t, w.SetText("a", "en", FormOne, "A"))
+	if w.SaveDraft() == nil {
+		t.Error("unsaved edits count as saved")
+	}
+	w.Abandon()
+}
+
 func TestAbandon(t *testing.T) {
 	root := newProject(t, files{"a.go": source(calls("a"))})
 	dir := filepath.Join(t.TempDir(), "state")
