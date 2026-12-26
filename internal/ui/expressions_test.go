@@ -864,6 +864,10 @@ func TestExpressionInASmallWindow(t *testing.T) {
 	for _, id := range []string{searchField, filterSelect, codeView, addKeyInput, confirmButton, "links-cancel", nextExpressionButton} {
 		x.reach(id)
 	}
+	// The choices are as wide as the field, and keys have to be told apart in them.
+	if b := x.find(addKeyInput).Bounds; b.W < 180 {
+		t.Errorf("the field for a key is only %v wide", b.W)
+	}
 	for _, w := range x.ui.Inspect() {
 		if !w.Hidden && w.Text != "" && w.ID != codeView && !strings.HasPrefix(w.ID, codeView) && w.Bounds.X+w.Bounds.W > 480 {
 			t.Errorf("%q ends at %v", w.Text, w.Bounds.X+w.Bounds.W)
@@ -872,6 +876,26 @@ func TestExpressionInASmallWindow(t *testing.T) {
 	a.fail(errors.New("some reason"))
 	x.settle()
 	x.reach(confirmButton)
+}
+
+// Other languages need more room for the explanation than English, so the window is narrower
+// here. A text that has too little height ends in an ellipsis.
+func TestExpressionHelpIsNotCut(t *testing.T) {
+	_, x := expressions(t, files{"a.go": calls(`lokyn.L(x)`)})
+	height := func(h float64) float64 {
+		x.ui.Viewport.W, x.ui.Viewport.H = 400, h
+		x.settle()
+		for _, w := range x.ui.Inspect() {
+			if !w.Hidden && strings.HasPrefix(w.Text, "Most texts have a fixed key") {
+				return w.Bounds.H
+			}
+		}
+		t.Fatal("no explanation")
+		return 0
+	}
+	if low, high := height(400), height(2000); low < high {
+		t.Errorf("the explanation has a height of %v in a low window, want %v", low, high)
+	}
 }
 
 // The number of expressions and keys does not matter.

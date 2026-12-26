@@ -91,9 +91,9 @@ func (a *App) draftNotice() fluidui.Element {
 
 func draftProblemText(err error, blocked bool) string {
 	if !blocked {
-		return lokyn.L("There is a problem with the recovery draft, which protects edits that are not exported.") + "\n" + detail(err)
+		return lokyn.L("There is a problem with the recovery copy, which protects edits that are not exported.") + "\n" + detail(err)
 	}
-	return lokyn.L("The earlier recovery draft cannot be used, so edits that are not exported are not protected. Correct the cause and try again, or discard that draft. Until then, export often.") +
+	return lokyn.L("The earlier recovery copy cannot be used, so edits that are not exported are not protected. Correct the cause and try again, or discard that copy. Until then, export often.") +
 		"\n" + detail(err)
 }
 
@@ -157,7 +157,7 @@ func (a *App) discardDraft() {
 		a.decide(func(w *workspace.Workspace) error {
 			kept, err := w.SetDraftAside()
 			if err == nil && kept != "" {
-				a.info.Set(fmt.Sprintf(lokyn.L("Edits are protected from now on. The earlier draft is now in %s. Delete it if you do not need it."), kept))
+				a.info.Set(fmt.Sprintf(lokyn.L("Edits are protected from now on. The earlier recovery copy is now in %s. Delete it if you do not need it."), kept))
 			}
 			return err
 		})

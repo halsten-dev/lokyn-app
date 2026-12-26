@@ -128,7 +128,7 @@ func (a *App) exportAs(q *exportQuestion) bool {
 		return true
 	}
 	a.outside.Set(false)
-	text := exportedText(q.report.Missing)
+	text := exportedText(q.report.Missing, len(q.session.ws.Project().ManagedLanguages) == 0)
 	a.info.Set(text)
 	a.post(func(ui *fluidui.UI) { ui.Announce(text) })
 	if q.leaving != nil {
@@ -280,7 +280,7 @@ func (a *App) exportDialog() fluidui.Element {
 			fluidui.Button(lokyn.L("Cancel")).ID("export-cancel").Variant(fluidui.Outline).CloseTarget("export-ask"),
 			button("export-reload", lokyn.L("Reload the files"), a.reloadFiles).Variant(fluidui.Outline).BindVisible(e.hasReload),
 			button(exportConfirm, "", a.confirmExport).BindText(e.confirm).Variant(fluidui.Destructive),
-		).WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
+		).Wrap().WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
 			if e.open.Get() { // A closed dialog is not hidden.
 				e.drawn.draw(a, ui, w, e.question)
 			}

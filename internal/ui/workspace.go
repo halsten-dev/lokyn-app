@@ -39,6 +39,7 @@ type projectView struct {
 	DraftProblem string
 	DraftBlocked bool // The user can try to read the earlier draft again, or put it aside.
 	LeftOut      string
+	NoLanguage   bool // Nothing can be translated or missing.
 }
 
 // refresh shows the current state of a project, if it is still the open one. It can take
@@ -52,7 +53,8 @@ func (a *App) refresh(s *session) {
 	w := s.ws
 	renames := w.Renames()
 	v := projectView{Name: filepath.Base(s.root), Counts: w.Counts(), Renames: len(renames),
-		CanUndo: w.CanUndo(), CanRedo: w.CanRedo(), Broken: brokenText(w.Broken()), Lock: w.RemovalLock()}
+		CanUndo: w.CanUndo(), CanRedo: w.CanRedo(), Broken: brokenText(w.Broken()), Lock: w.RemovalLock(),
+		NoLanguage: len(w.Project().ManagedLanguages) == 0}
 	draft, pending := w.Draft()
 	v.Pending, v.Draft = pending, draft
 	if err := w.DraftError(); err != nil {
@@ -117,6 +119,12 @@ func (a *App) workspacePage() fluidui.Element {
 		}
 		return lokyn.L("The project's files were changed outside the app. Your edits that are not exported are kept.")
 	})
+	noLanguage := text(func(v projectView) string {
+		if !v.NoLanguage || v.Pending { // The question about a draft has its own way there.
+			return ""
+		}
+		return message(workspace.ErrNoLanguage)
+	})
 	rescan := func(id string) fluidui.Element {
 		return fluidui.Button(lokyn.L("Rescan")).ID(id).Variant(fluidui.Outline).OnClick(a.rescanNow)
 	}
@@ -129,6 +137,8 @@ func (a *App) workspacePage() fluidui.Element {
 	// The toolbar comes before the panels, so they are fitted before both.
 	return fluidui.ScrollArea(fluidui.FlexColumn(
 		a.toolbar(),
+		notice("no-language", fluidui.ToneWarning, noLanguage,
+			fluidui.Button(lokyn.L("Project settings")).ID("no-language-settings").Variant(fluidui.Outline).OnClick(a.openProjectSettings)),
 		notice("no-drafts", fluidui.ToneWarning, fluidui.NewProperty(a.noDraftsText())),
 		notice("watching", fluidui.ToneNone, a.watching, rescan("rescan")),
 		notice("scanning", fluidui.ToneWarning, a.scanning, rescan("rescan-failed")),

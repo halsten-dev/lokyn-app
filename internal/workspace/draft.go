@@ -22,16 +22,16 @@ import (
 )
 
 var (
-	ErrNoDraft = errors.New("there is no recovery draft")
+	ErrNoDraft = errors.New("there is no recovery copy")
 	// ErrDraftPending is in the DraftError while edits are not protected.
-	ErrDraftPending = errors.New("new edits are not saved for recovery until the earlier draft is restored or discarded")
+	ErrDraftPending = errors.New("new edits are not saved for recovery until the earlier recovery copy is restored or discarded")
 	// ErrDraftIncomplete names the parts of a draft that could not be restored.
-	ErrDraftIncomplete = errors.New("a part of the draft does not fit the project any more")
+	ErrDraftIncomplete = errors.New("a part of the recovery copy does not fit the project any more")
 
 	// ErrDraftOutdated refuses to restore a draft over other files than the user has seen.
-	ErrDraftOutdated = errors.New("the project's files have changed since the draft was shown")
+	ErrDraftOutdated = errors.New("the project's files have changed since the recovery copy was shown")
 
-	errNoDraftDir = errors.New("there is no folder for recovery drafts; export the edits first")
+	errNoDraftDir = errors.New("there is no folder for recovery copies; export the edits first")
 )
 
 const (
@@ -71,8 +71,8 @@ type DraftInfo struct {
 type DraftLanguagesError struct{ Languages []engine.Lang }
 
 func (e *DraftLanguagesError) Error() string {
-	return fmt.Sprintf("the draft has texts in %q, which the project does not manage any more; "+
-		"add these languages in the project settings first, or discard the draft", e.Languages)
+	return fmt.Sprintf("the recovery copy has texts in %q, which the project does not manage any more; "+
+		"add these languages in the project settings first, or discard the recovery copy", e.Languages)
 }
 
 // draftKeeper keeps the draft up to date with the edits.
@@ -143,14 +143,14 @@ func (d *draftKeeper) look() (pending *draftFile, blocked bool, problem error) {
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, true, fmt.Errorf("recovery draft: %w; unexported edits are not saved for recovery until the file can be read", err)
+		return nil, true, fmt.Errorf("recovery copy: %w; unexported edits are not saved for recovery until the file can be read", err)
 	}
 	// The version decides how to read the rest.
 	var head struct{ Version int }
 	var draft draftFile
 	err = json.Unmarshal(content, &head)
 	if err == nil && head.Version > draftVersion {
-		return nil, true, fmt.Errorf("recovery draft %s was written by a newer version of the app; open the project with that one. "+
+		return nil, true, fmt.Errorf("recovery copy %s was written by a newer version of the app; open the project with that one. "+
 			"Until then, unexported edits are not saved for recovery", d.path)
 	}
 	if err == nil {
@@ -164,7 +164,7 @@ func (d *draftKeeper) look() (pending *draftFile, blocked bool, problem error) {
 		return nil, blocked, err
 	}
 	if draft.Project != d.project {
-		return nil, true, fmt.Errorf("recovery draft %s is for another project, %s; move it away to have unexported edits saved for recovery", d.path, draft.Project)
+		return nil, true, fmt.Errorf("recovery copy %s is for another project, %s; move it away to have unexported edits saved for recovery", d.path, draft.Project)
 	}
 	return &draft, false, nil
 }
@@ -177,10 +177,10 @@ func (d *draftKeeper) setAside(reason error) (blocked bool, problem error) {
 		err = os.Rename(d.path, kept)
 	}
 	if err != nil {
-		return true, fmt.Errorf("recovery draft %s is corrupt (%w) and cannot be moved: %w; move it away to have unexported edits saved for recovery",
+		return true, fmt.Errorf("recovery copy %s is corrupt (%w) and cannot be moved: %w; move it away to have unexported edits saved for recovery",
 			d.path, reason, err)
 	}
-	return false, fmt.Errorf("recovery draft is corrupt and cannot be restored: %w; it is kept in %s", reason, kept)
+	return false, fmt.Errorf("recovery copy is corrupt and cannot be restored: %w; it is kept in %s", reason, kept)
 }
 
 // unusedName returns the name to keep a draft under that is set aside. It never is one of a
@@ -216,7 +216,7 @@ func (w *Workspace) RetryDraft() error {
 		defer d.working.Unlock()
 		allowed := func() error {
 			if w.current != w.saved {
-				return fmt.Errorf("%w; export or undo them before looking for the draft", ErrUnexported)
+				return fmt.Errorf("%w; export or undo them before looking for the recovery copy", ErrUnexported)
 			}
 			return nil
 		}
@@ -255,12 +255,12 @@ func (w *Workspace) SetDraftAside() (kept string, err error) {
 		}
 		kept, err := d.unusedName()
 		if err != nil {
-			return "", fmt.Errorf("recovery draft: %w; check the folder and try again", err)
+			return "", fmt.Errorf("recovery copy: %w; check the folder and try again", err)
 		}
 		if err := os.Rename(d.path, kept); errors.Is(err, fs.ErrNotExist) {
 			kept = ""
 		} else if err != nil {
-			return "", fmt.Errorf("recovery draft: %w; move the file away yourself, then try again", err)
+			return "", fmt.Errorf("recovery copy: %w; move the file away yourself, then try again", err)
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -370,7 +370,7 @@ func (w *Workspace) restore(allowed func() error) error {
 			return false, ErrNoDraft
 		// Texts that came along with a change of the folder are no edit.
 		case w.current != w.saved && !diff(w.base, w.current, w.project.ManagedLanguages, nil).empty():
-			return false, fmt.Errorf("%w; export or undo them before restoring the draft", ErrUnexported)
+			return false, fmt.Errorf("%w; export or undo them before restoring the recovery copy", ErrUnexported)
 		}
 		if err := allowed(); err != nil {
 			return false, err
@@ -525,7 +525,7 @@ func removeDraft(path string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("removing the recovery draft: %w; delete the file", err)
+		return fmt.Errorf("removing the recovery copy: %w; delete the file", err)
 	}
 	return nil
 }

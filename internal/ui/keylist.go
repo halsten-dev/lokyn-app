@@ -160,7 +160,7 @@ func (a *App) keyRowElement(r keyRow) fluidui.Element {
 	case r.Problem:
 		icon, ink, state = lucide.TriangleAlert, fluidui.ColorDestructive, lokyn.L("Problem")
 	case r.Missing:
-		icon, ink, state = lucide.CircleDashed, fluidui.ColorForeground, lokyn.L("Missing")
+		icon, ink, state = lucide.CircleDashed, fluidui.ColorForeground, lokyn.L("Text missing")
 	case r.Unused:
 		icon, state = lucide.Unlink, lokyn.L("Unused")
 	}

@@ -93,7 +93,7 @@ func (a *App) languageForm(l *languageView, isMain bool) fluidui.Element {
 	head = append(head,
 		fluidui.FlexRow(
 			fluidui.NewIcon(lucide.CircleDashed, fluidui.IconOptions{}).Size(14, 14).NoShrink(),
-			fluidui.Text(lokyn.L("Missing")).Tone(fluidui.ToneWarning).FontSize(13),
+			fluidui.Text(lokyn.L("Text missing")).Tone(fluidui.ToneWarning).FontSize(13),
 		).ID("missing:"+string(l.lang)).Gap(4).Align(fluidui.AlignCenter).BindVisible(l.missing),
 		fluidui.FlexRow().Grow(1))
 	if isMain {

@@ -350,7 +350,7 @@ func (a *App) leaveDialog() fluidui.Element {
 			fluidui.Button(lokyn.L("Cancel")).ID("leave-stay").Variant(fluidui.Outline).OnClick(a.stay),
 			button("leave-anyway", "", a.leaveAnyway).BindText(discard).Variant(fluidui.Destructive),
 			button("leave-export", lokyn.L("Export and leave"), a.exportAndLeave).BindVisible(a.leaveEdits),
-		).WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
+		).Wrap().WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
 			if !a.leaveOpen.Get() { // A closed dialog is not hidden.
 				return
 			}

@@ -357,11 +357,12 @@ func (a *App) expressionPanel() fluidui.Element {
 	).Gap(8).Grow(1).Basis(fluidui.Px(340)).MinWidth(fluidui.Px(0))
 
 	return fluidui.FlexColumn(
-		fluidui.FlexColumn(
+		fluidui.ScrollArea(fluidui.FlexColumn(
 			fluidui.Text(lokyn.L("What are these expressions?")).Weight(600),
 			fluidui.Text(lokyn.L("Most texts have a fixed key in the code, as in lokyn.L(\"Save\"). In lokyn.L(status) the program chooses the key while it runs. The app cannot know the keys then, so you list them: every key that the expression can stand for. If one is missing, its text stays untranslated in your program.")),
 			fluidui.Text(lokyn.L("Select an expression in the list. An expression is undecided until you confirm its list or ignore it.")).Muted(),
-		).ID("no-expression").Gap(8).Fluid().BindVisible(mode(noExpression)),
+		).Gap(8).Fluid().Padding(0, 12, 8, 0)).ID("no-expression").Fluid().
+			Grow(1).Basis(fluidui.Px(0)).MinHeight(fluidui.Px(0)).BindVisible(mode(noExpression)),
 		fluidui.ScrollArea(fluidui.FlexColumn(
 			fluidui.Text("").ID("expression-title").BindText(d.title).Weight(600).FontSize(16).
 				WithFontFamily(fluidui.MonospaceFont).Fluid(),

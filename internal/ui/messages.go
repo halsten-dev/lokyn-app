@@ -244,15 +244,15 @@ func leaveMessage(q *leaveQuestion) string {
 	at := &q.stake
 	switch {
 	case at.edits.Dirty:
-		add(append([]string{fmt.Sprintf(lokyn.L("%s has edits that are not exported. Export writes them into the project. Discard deletes them for good, with their copy for recovery."), q.name)},
+		add(append([]string{fmt.Sprintf(lokyn.L("%s has edits that are not exported. Export writes them into the project. Discard deletes them for good, with their recovery copy."), q.name)},
 			editLines(at.edits)...)...)
 		if at.stuck {
-			add(lokyn.L("Their copy for recovery could not be deleted. If you discard them again, the app closes the project and offers that copy the next time."), detail(at.err))
+			add(lokyn.L("Their recovery copy could not be deleted. If you discard them again, the app closes the project and offers that copy the next time."), detail(at.err))
 		} else if at.err != nil {
 			add(lokyn.L("These edits could not be saved for later."), detail(at.err))
 		}
 	case at.err != nil:
-		add(fmt.Sprintf(lokyn.L("%s was not closed, because its recovery draft is not up to date. All edits are exported. If you leave anyway, the app may offer older edits when you open the project again."), q.name),
+		add(fmt.Sprintf(lokyn.L("%s was not closed, because its recovery copy is not up to date. All edits are exported. If you leave anyway, the app may offer older edits when you open the project again."), q.name),
 			detail(at.err))
 		if lost := editLines(at.edits); len(lost) > 0 {
 			add(append([]string{lokyn.L("These could not be saved either, and are lost if you leave:")}, lost...)...)
@@ -348,8 +348,11 @@ func missingText(n int) string {
 	return fmt.Sprintf(lokyn.P("%d keys lack a text in at least one language.", n), n)
 }
 
-func exportedText(missing int) string {
-	if missing == 0 {
+func exportedText(missing int, noLanguage bool) string {
+	switch {
+	case noLanguage:
+		return lokyn.L("Exported.")
+	case missing == 0:
 		return lokyn.L("Exported. No text is missing.")
 	}
 	return lokyn.L("Exported.") + " " + missingText(missing)

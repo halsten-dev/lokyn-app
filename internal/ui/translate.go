@@ -213,7 +213,7 @@ func (a *App) translationPanel() fluidui.Element {
 		if p.Total == 0 {
 			return lokyn.L("Translating…")
 		}
-		return fmt.Sprintf(lokyn.L("Translating: %d of %d keys"), p.Done, p.Total)
+		return fmt.Sprintf(lokyn.P("Translating: %d of %d keys", p.Total), p.Done, p.Total)
 	})
 	part := fluidui.Computed(t.progress, func(p progress) float64 { return float64(p.Done) / float64(max(p.Total, 1)) })
 	chosen := fluidui.NewProperty(rejectedKey{})

@@ -29,7 +29,7 @@ func stateText(k workspace.KeyDetail) string {
 	}
 	if len(missing) > 0 {
 		lines = append(lines, fmt.Sprintf(lokyn.L("Missing: %s"), strings.Join(missing, ", ")))
-	} else {
+	} else if len(k.Translations) > 0 { // Without languages nothing can be complete.
 		lines = append(lines, lokyn.L("Complete: every language has its text."))
 	}
 	switch {

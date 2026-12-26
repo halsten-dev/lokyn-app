@@ -216,7 +216,7 @@ func TestCloseWithListsAndAStuckDraft(t *testing.T) {
 	x.waitList("status: Unconfirmed changes")
 	x.click(backButton)
 	x.waitOn("leave-anyway")
-	if text := x.find("leave-text").Text; !strings.Contains(text, "without confirming") || !strings.Contains(text, "recovery draft is not up to date") {
+	if text := x.find("leave-text").Text; !strings.Contains(text, "without confirming") || !strings.Contains(text, "recovery copy is not up to date") {
 		t.Errorf("the question is %q", text)
 	}
 	x.click("leave-anyway")
@@ -236,7 +236,7 @@ func TestCloseWithADraftStuckAfterTheQuestion(t *testing.T) {
 	x.waitList("status: Unconfirmed changes")
 	x.click(backButton)
 	x.waitOn("leave-anyway")
-	if text := x.find("leave-text").Text; strings.Contains(text, "recovery draft") {
+	if text := x.find("leave-text").Text; strings.Contains(text, "recovery copy") {
 		t.Fatalf("the question is %q", text)
 	}
 	must(t, ws.SetText("open", "fr", workspace.FormOne, "Ouvert"))
@@ -246,7 +246,7 @@ func TestCloseWithADraftStuckAfterTheQuestion(t *testing.T) {
 	must(t, ws.Export(false))
 	x.click("leave-anyway")
 	x.wait(func() bool {
-		return a.current() == nil || x.on("leave-text") && strings.Contains(x.find("leave-text").Text, "recovery draft is not up to date")
+		return a.current() == nil || x.on("leave-text") && strings.Contains(x.find("leave-text").Text, "recovery copy is not up to date")
 	})
 	if a.current() == nil {
 		t.Fatal("closed without telling that the draft is still there")
@@ -298,4 +298,23 @@ func TestCloseAgainDuringTheExportQuestion(t *testing.T) {
 	x.waitOn("export-confirm")
 	x.click("export-confirm")
 	x.wait(func() bool { return closed.Load() == 1 })
+}
+
+// In German the three buttons are together wider than the dialog.
+func TestLeaveButtonsStayInTheDialog(t *testing.T) {
+	a, x := project(t, files{"a.go": calls(`lokyn.L("k")`), "tr/en.json": `{"k": "K"}`})
+	must(t, a.current().ws.SetText("k", "en", workspace.FormOne, "new"))
+	x.click("back")
+	x.waitOn("leave-anyway")
+	for id, text := range map[string]string{"leave-stay": "Abbrechen", "leave-export": "Exportieren und verlassen, ganz lang"} {
+		w, _ := x.ui.Lookup(id)
+		w.Text = text
+	}
+	x.settle()
+	in := x.find("leave-ask").Bounds
+	for _, id := range []string{"leave-stay", "leave-anyway", "leave-export"} {
+		if b := x.find(id).Bounds; b.X < in.X || b.X+b.W > in.X+in.W || b.Y+b.H > in.Y+in.H {
+			t.Errorf("%s is at %+v, outside of the dialog at %+v", id, b, in)
+		}
+	}
 }

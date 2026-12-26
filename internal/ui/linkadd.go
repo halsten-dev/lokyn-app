@@ -44,12 +44,12 @@ func (a *App) addKeyRow() fluidui.Element {
 					a.aboutShown(func(ui *fluidui.UI) { a.addFromField(ui, engine.Key(chosen.Value[1:])) })()
 				}
 			},
-		}).ID(addKey).AccessibleName(lokyn.L("Add a key")).Grow(1).Basis(fluidui.Px(0)).MinWidth(fluidui.Px(0)).
+		}).ID(addKey).AccessibleName(lokyn.L("Add a key")).Grow(1).Basis(fluidui.Px(200)).MinWidth(fluidui.Px(0)).
 			WithBeforeLayout(a.followField),
 		fluidui.Button(lokyn.L("Add")).ID("add-key-typed").Variant(fluidui.Outline).
 			BindEnabled(fluidui.Computed(d.typed, func(text string) bool { return strings.TrimSpace(text) != "" })).
 			OnClick(a.addTyped),
-	).Gap(6).Align(fluidui.AlignCenter).Fluid().NoShrink()
+	).Gap(6).Wrap().Align(fluidui.AlignCenter).Fluid().NoShrink() // The choices are as wide as the field.
 }
 
 // choiceClicked is called for a chosen key. If the pointer is on the choices, it was most

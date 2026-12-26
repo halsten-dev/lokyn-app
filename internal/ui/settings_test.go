@@ -466,7 +466,11 @@ func TestProjectWithoutLanguages(t *testing.T) {
 	must(t, engine.ProjectSave(&files.Project))
 	a, x := start(t, c, (&fakeTranslator{}).use)
 	x.waitOn("project-name")
+	x.waitOn("no-language")
 	x.pick("one")
+	if text := x.find("key-state").Text; strings.Contains(text, "Complete") {
+		t.Errorf("without a language the key is %q", text)
+	}
 	x.click("new-key")
 	x.waitOn("new-key-name")
 	x.key(fluidui.KeyEscape, plain)
@@ -482,8 +486,11 @@ func TestProjectWithoutLanguages(t *testing.T) {
 	if a.problem.Get() != "" {
 		t.Errorf("exporting says %q", a.problem.Get())
 	}
+	if text := a.info.Get(); !strings.Contains(text, "Exported") || strings.Contains(text, "missing") {
+		t.Errorf("exporting says %q", text)
+	}
 
-	x.click("project-settings")
+	x.click("no-language-settings")
 	x.waitOn("project-save")
 	x.click("project-save")
 	x.waitOn("project-languages-error")
@@ -497,4 +504,5 @@ func TestProjectWithoutLanguages(t *testing.T) {
 	if a.text("one", "en") != "One" {
 		t.Error("the texts are not loaded")
 	}
+	x.wait(func() bool { return !x.on("no-language") })
 }
