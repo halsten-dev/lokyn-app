@@ -144,6 +144,36 @@ func TestDecisionsOfBothSides(t *testing.T) {
 			})
 		}
 	}
+	// The project got the same decision by hand or from the CLI, which has no fingerprint. The
+	// user has seen the code, so nothing is open.
+	for name, my := range mine {
+		if name != "add" && name != "ignore" {
+			continue
+		}
+		t.Run("only the user's "+name+" has a fingerprint", func(t *testing.T) {
+			root := newProject(t, files{"a.go": source(calls("b"), before), "tr/en.json": `{"a": "A", "b": "B"}`})
+			link(t, root, "x", "a")
+			w := openDraft(t, root, t.TempDir())
+			x := expression(t, w, "x").Var
+			my.do(t, w, root, x)
+			flush(t, w)
+			w.Abandon()
+			decide(t, root, func(p *engine.Project, vars map[string]engine.DiscoveredVar, all engine.DiscoveredVars) {
+				if name == "add" {
+					must(t, p.LinkVariable(vars["x"], all, my.keys))
+				} else {
+					p.IgnoreVariable(vars["x"], all)
+				}
+				clear(p.VarsFingerprint)
+			})
+			w = openDraft(t, root, filepath.Dir(w.draft.path))
+			requireLink(t, w, "x", engine.VariableReview, my.keys...)
+			must(t, w.RestoreDraft())
+			if d := expression(t, w, "x"); !isSettled(d) || !slices.Equal(d.Keys, my.keys) {
+				t.Errorf("x is %v with %q", d.Status, d.Keys)
+			}
+		})
+	}
 	// The user has not decided about the list of the draft yet, and someone else confirms it.
 	t.Run("a list to review", func(t *testing.T) {
 		root := newProject(t, files{"a.go": source(calls("b"), before), "tr/en.json": `{"a": "A", "b": "B"}`})
@@ -264,4 +294,66 @@ func TestRedoOfARestoredRename(t *testing.T) {
 	write(t, root, files{"a.go": source(calls(corrected, typo))})
 	rescan(t, w)
 	requireError(t, w.Redo(), ErrRenameOutdated)
+}
+
+// The code can change after a restore too. What the draft brings itself, here the type, does
+// not count against it.
+func TestRedoOfARestoredRenameChecksTheCode(t *testing.T) {
+	for name, code := range map[string]string{
+		"new key gone":        source(calls("a")),
+		"new key only linked": source(`lokyn.L(x)`),
+		"new key is plural":   source(fmt.Sprintf("lokyn.P(%q, 2)", corrected)),
+		"new key is both":     source(calls(corrected), fmt.Sprintf("lokyn.P(%q, 2)", corrected)),
+	} {
+		for _, typeChanged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, type changed: %v", name, typeChanged), func(t *testing.T) {
+				good, en := source(calls(corrected), `lokyn.L(x)`), `{"`+typo+`": "T"}`
+				if typeChanged {
+					en = `{"` + typo + `": {"One": "T", "Other": "T"}}`
+				}
+				root := newProject(t, files{"a.go": good, "tr/en.json": en})
+				link(t, root, "x", corrected)
+				w := openDraft(t, root, t.TempDir())
+				if typeChanged {
+					must(t, w.SetPlural(typo, false))
+				}
+				must(t, w.ConfirmRename(typo, corrected, true))
+				w = crash(t, w)
+				must(t, w.RestoreDraft())
+				for w.Undo() {
+				}
+				for range 2 { // Undoing the repeated step keeps its mark.
+					write(t, root, files{"a.go": code})
+					rescan(t, w)
+					var err error
+					for err == nil {
+						err = w.Redo()
+					}
+					requireError(t, err, ErrRenameOutdated)
+					texts(t, w, typo) // Fails if the key is gone.
+					write(t, root, files{"a.go": good})
+					rescan(t, w)
+					for w.CanRedo() {
+						must(t, w.Redo())
+					}
+					requireTexts(t, w, corrected, "en=T fr=")
+					for w.Undo() {
+					}
+				}
+			})
+		}
+	}
+}
+
+// A draft is restored even if the code does not use the new key any more. Then neither does
+// repeating ask for it.
+func TestRedoOfARenameRestoredWithoutItsKey(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls(corrected)), "tr/en.json": `{"` + typo + `": "T"}`})
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.ConfirmRename(typo, corrected, true))
+	write(t, root, files{"a.go": source(calls("a"))})
+	w = crash(t, w)
+	must(t, w.RestoreDraft())
+	walk(t, w, func(bool) {})
+	requireTexts(t, w, corrected, "en=T fr=")
 }

@@ -233,6 +233,7 @@ func (w *Workspace) apply(e edits) (left []LeftOut) {
 		w.commitLinks(w.projectWith(w.current.links.with(beforeRenames(merged, e))))
 	}
 
+	restored := make(map[renamePair]*restoredRename)
 	alone := make(map[engine.Key]bool) // Keys whose rename was left out, and whether the old one is there.
 	for _, edit := range e.Keys {
 		if edit.RenamedFrom == nil {
@@ -241,7 +242,8 @@ func (w *Workspace) apply(e edits) (left []LeftOut) {
 		pair := renamePair{*edit.RenamedFrom, edit.Key}
 		if w.canRestoreRename(pair) {
 			w.commitRename(w.current.renamed(pair, langs), pair)
-			w.undo[len(w.undo)-1].restored = true
+			restored[pair] = &restoredRename{}
+			w.undo[len(w.undo)-1].restored = restored[pair]
 		} else {
 			_, _, alone[edit.Key] = w.row(pair.old)
 		}
@@ -269,6 +271,10 @@ func (w *Workspace) apply(e edits) (left []LeftOut) {
 	}
 	if !diff(w.current, next, langs, nil).empty() {
 		w.commit(next)
+	}
+	for pair, r := range restored { // Only now the new keys have the types of the draft.
+		r.singular, r.plural = w.storedTypes(pair.new)
+		r.fitted = r.fits(w, pair.new)
 	}
 
 	next = &state{keys: maps.Clone(w.current.keys), links: w.current.links}

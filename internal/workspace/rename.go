@@ -54,6 +54,31 @@ func (w *Workspace) canRestoreRename(pair renamePair) bool {
 	return ok && w.canRenameFrom(row) && !w.current.keys[pair.new].hasTextOtherThan(string(pair.new))
 }
 
+// restoredRename is what repeating a rename of a draft depends on.
+type restoredRename struct {
+	// singular and plural are the types of the new key once every edit of the draft is there.
+	singular, plural bool
+	// fitted means that the code used the new key with that type when the draft was restored.
+	// If it did not, the draft was restored all the same, and repeating asks for no more.
+	fitted bool
+}
+
+// fits reports whether the code itself uses key, and only with the type of its texts.
+func (r *restoredRename) fits(w *Workspace, key engine.Key) bool {
+	used := w.usages().keys[key]
+	return used != nil && used.literal && !used.both && !(r.singular && used.plural) && !(r.plural && !used.plural)
+}
+
+// check returns the checkRename for the repetition.
+func (r *restoredRename) check(w *Workspace) func(renamePair) error {
+	return func(pair renamePair) error {
+		if !w.canRestoreRename(pair) || r.fitted && !r.fits(w, pair.new) {
+			return pair.outdated()
+		}
+		return nil
+	}
+}
+
 // renamed returns s after a rename. The first one of langs is the main language.
 func (s *state) renamed(pair renamePair, langs []engine.Lang) *state {
 	next := &state{keys: maps.Clone(s.keys), links: s.links.renamed(pair)}
