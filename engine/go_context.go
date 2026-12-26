@@ -16,7 +16,16 @@ type goBlock struct {
 	outer  *goBlock
 	node   ast.Node
 	isElse bool // The else branch of node, an if statement.
+	use    literalUse
 	text   string
+}
+
+// literalUse tells what a function literal is for. The literal alone says nothing
+// about the values it is given: each(a, func…) or each(b, func…).
+type literalUse struct {
+	keys  []ast.Expr // Of the composite literals around it, innermost first.
+	call  *ast.CallExpr
+	names []ast.Expr // What it is assigned to.
 }
 
 // inspectBlocks calls visit for every node under root with the block enclosing
@@ -38,10 +47,67 @@ func inspectBlocks(root ast.Node, visit func(ast.Node, *goBlock)) {
 			parent = levels[len(levels)-1]
 		}
 		block := enclosingBlock(node, parent.node, parent.block)
+		if literal, ok := node.(*ast.FuncLit); ok {
+			var value ast.Expr = literal
+			for i := len(levels) - 1; i >= 0 && value != nil; i-- {
+				value = block.use.climb(value, levels[i].node)
+			}
+		}
 		levels = append(levels, level{node, block})
 		visit(node, block)
 		return true
 	})
+}
+
+// climb looks for the use of value in its parent node. It returns the expression
+// to look at next, or nil when there is nothing more to find.
+func (u *literalUse) climb(value ast.Expr, parent ast.Node) ast.Expr {
+	switch n := parent.(type) {
+	case *ast.CallExpr:
+		if value != n.Fun || len(n.Args) > 0 {
+			u.call = n
+		}
+	case *ast.AssignStmt:
+		u.names = assignedNames(value, n.Lhs, n.Rhs)
+	case *ast.ValueSpec:
+		names := make([]ast.Expr, len(n.Names))
+		for i, name := range n.Names {
+			names[i] = name
+		}
+		u.names = assignedNames(value, names, n.Values)
+	case *ast.KeyValueExpr:
+		u.keys = append(u.keys, n.Key)
+		return n
+	case *ast.CompositeLit, *ast.ParenExpr, *ast.UnaryExpr:
+		return n.(ast.Expr)
+	}
+	return nil
+}
+
+func assignedNames(value ast.Expr, names, values []ast.Expr) []ast.Expr {
+	if i := slices.Index(values, value); i >= 0 && len(names) == len(values) {
+		return names[i : i+1]
+	}
+	return names
+}
+
+func (u *literalUse) header() string {
+	text := "func literal"
+	for _, key := range u.keys {
+		text += " for " + printGo(key)
+	}
+	if u.call != nil {
+		text += " in " + printGo(u.call)
+	}
+	for i, name := range u.names {
+		if i == 0 {
+			text += " assigned to "
+		} else {
+			text += ", "
+		}
+		text += printGo(name)
+	}
+	return text
 }
 
 func enclosingBlock(node, parent ast.Node, block *goBlock) *goBlock {
@@ -88,7 +154,7 @@ func (b *goBlock) header() string {
 		}
 		return receiver + "." + n.Name.Name
 	case *ast.FuncLit:
-		return "func literal"
+		return b.use.header()
 	case *ast.BlockStmt:
 		return "block"
 	case *ast.IfStmt:

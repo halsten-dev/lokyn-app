@@ -14,12 +14,21 @@ const (
 	jsxChildBrace                      // An expression among an element's children.
 )
 
+// statement is the statement or object member being read. Its offsets are in
+// headerTracker.text.
+type statement struct {
+	start   int
+	control bool // The last outermost "(" followed if, for or while.
+	isIf    bool // It followed if.
+	ifEnd   int  // Just past the last outermost "if (…)", or 0.
+}
+
 type openBrace struct {
-	kind     braceKind
-	start    int // Where its header starts in headerTracker.text.
-	at       int // Where the header ends: the brace itself.
-	inner    int // Just past the brace.
-	brackets int // How many brackets were open around it.
+	statement // The one it belongs to, whose text up to at is its header.
+	kind      braceKind
+	at        int // Where the header ends: the brace itself.
+	inner     int // Just past the brace.
+	brackets  int // How many brackets were open around it.
 }
 
 // headerTracker keeps the header of each open brace: the statement it belongs
@@ -28,11 +37,11 @@ type openBrace struct {
 // formatting of the source. Bodies and siblings are dropped, since editing them
 // does not change where an expression stands.
 type headerTracker struct {
-	text     []byte
-	start    int // Where the current statement or object member starts.
+	text []byte
+	statement
 	braces   []openBrace
-	brackets []int // Offsets just past each open "(", "[" or "${".
-	control  bool  // The last outermost "(" followed if, for or while.
+	brackets []int  // Offsets just past each open "(", "[" or "${".
+	ifHead   []byte // The conditions of the statement that just ended, for its else.
 }
 
 // objectWords are followed by an object, pattern or type rather than a block.
@@ -88,10 +97,14 @@ func (h *headerTracker) truncate(end int) {
 // endStatement starts a new header. An object keeps its text, because it can
 // itself be a part of the enclosing header.
 func (h *headerTracker) endStatement() {
+	if len(h.text) == h.start {
+		return // Already ended, by a brace and then a line break for example.
+	}
+	h.ifHead = append(h.ifHead[:0], h.text[h.start:max(h.start, h.ifEnd)]...)
 	if top := h.top(); top.kind == blockBrace {
 		h.truncate(top.inner)
 	}
-	h.start = len(h.text)
+	h.statement = statement{start: len(h.text)}
 }
 
 // lineBreak ends the statement if the line break before word does, as the
@@ -114,8 +127,8 @@ func (h *headerTracker) open(kind braceKind) {
 		h.space('{')
 	}
 	h.text = append(h.text, '{')
-	h.braces = append(h.braces, openBrace{kind, h.start, at, len(h.text), len(h.brackets)})
-	h.start = len(h.text)
+	h.braces = append(h.braces, openBrace{h.statement, kind, at, len(h.text), len(h.brackets)})
+	h.statement = statement{start: len(h.text)}
 }
 
 // openCode enters a brace found in code after the byte prev and, if prev ends
@@ -150,7 +163,7 @@ func (h *headerTracker) close() {
 	brace := h.top()
 	h.braces = h.braces[:len(h.braces)-1]
 	h.closeBrackets(brace.brackets)
-	h.start = brace.start
+	h.statement = brace.statement
 	switch {
 	case brace.kind == jsxChildBrace:
 		h.truncate(brace.at)
@@ -204,22 +217,26 @@ func (h *headerTracker) punctuation(c byte, word []byte) {
 	switch c {
 	case '(', '[':
 		if !h.inBrackets() {
-			switch string(word) {
-			case "if", "for", "while", "await":
-				h.control = true
-			default:
-				h.control = false
-			}
+			h.isIf = string(word) == "if"
+			h.control = h.isIf || string(word) == "for" || string(word) == "while" || string(word) == "await"
 		}
 		h.brackets = append(h.brackets, len(h.text))
 	case ')', ']':
 		if h.inBrackets() {
 			h.closeBrackets(len(h.brackets) - 1)
+			if h.isIf && !h.inBrackets() {
+				h.ifEnd = len(h.text)
+			}
 		}
 	}
 }
 
 func (h *headerTracker) word(word []byte) {
+	if string(word) == "else" && h.top().kind == blockBrace && !h.inBrackets() && !bytes.HasSuffix(h.text, []byte{'.'}) {
+		// An else says nothing by itself: start it with the conditions before it.
+		h.endStatement()
+		h.text = append(h.text, h.ifHead...)
+	}
 	h.space(word[0])
 	h.text = append(h.text, word...)
 }

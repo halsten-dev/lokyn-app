@@ -55,6 +55,12 @@ func (s *Scanner) Scan() (ScanResult, error) {
 	if err != nil {
 		return ScanResult{}, err
 	}
+	// WalkDir does not follow a link, not even its root: it would find nothing.
+	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if root, err = filepath.EvalSymlinks(root); err != nil {
+			return ScanResult{}, err
+		}
+	}
 	var result ScanResult
 	source := newGoSource(root)
 	// Only what this scan meets is kept, so deleted files are forgotten.

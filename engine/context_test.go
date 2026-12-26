@@ -63,6 +63,12 @@ func TestGoContext(t *testing.T) {
 		{"func f() { switch v := v.(type) { case int: " + use + " } }", []string{"f", "switch v := v.(type)", "case int"}},
 		{"func f() { select { case x := <-c: " + use + " } }", []string{"f", "select", "case x := <-c"}},
 		{"func f() { go func() { " + use + " }() }", []string{"f", "func literal"}},
+		{"func f() { go func(x string) { " + use + " }(a) }", []string{"f", "func literal in func(x string) { }(a)"}},
+		{"func f() { each(a, func(x string) { " + use + " }) }", []string{"f", "func literal in each(a, func(x string) { })"}},
+		{"func f() { run(&Task{Do: func() { " + use + " }}) }", []string{"f", "func literal for Do in run(&Task{Do: func() { }})"}},
+		{"func f() { t.show = func() { " + use + " } }", []string{"f", "func literal assigned to t.show"}},
+		{"func f() { a, b := g, func() { " + use + " } }", []string{"f", "func literal assigned to b"}},
+		{"var show = func(x string) { " + use + " }", []string{"func literal assigned to show"}},
 		{"func f() { { " + use + " } }", []string{"f", "block"}},
 		{"func f() { for range []T{} { " + use + " } }", []string{"f", "for range []T{}"}},
 	} {
@@ -100,6 +106,40 @@ func f() {
 `)
 }
 
+func TestGoContextTellsBlocksApart(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"each(a, func(x string) { lokyn.L(x) })", "each(b, func(x string) { lokyn.L(x) })"},
+		{"g := func(x string) { lokyn.L(x) }; g(\"\")", "h := func(x string) { lokyn.L(x) }; h(\"\")"},
+		{"if a { } else { lokyn.L(x) }", "if b { } else { lokyn.L(x) }"},
+		{"if a { } else if c { lokyn.L(x) }", "if b { } else if c { lokyn.L(x) }"},
+	} {
+		source := goHeader + "func f() { "
+		if a, b := contextOf(t, "a.go", source+pair[0]+" }"), contextOf(t, "a.go", source+pair[1]+" }"); slices.Equal(a, b) {
+			t.Errorf("same context %q for:\n%s\n%s", a, pair[0], pair[1])
+		}
+	}
+}
+
+func TestGoLiteralContextIsStable(t *testing.T) {
+	requireSameContext(t, "a.go",
+		goHeader+"func f() { each(a, func() { g() }, func(x string) { lokyn.L(x) }) }\n",
+		goHeader+`func f() {
+	each(
+		a, // why
+		func() {
+			h()
+		},
+		func(x string) {
+			if a {
+				g()
+			}
+			lokyn.L(x)
+		},
+	)
+}
+`)
+}
+
 func TestTSContext(t *testing.T) {
 	for _, tc := range []struct {
 		source string
@@ -108,9 +148,14 @@ func TestTSContext(t *testing.T) {
 		{"t(x);", nil},
 		{"const y = 1; function f(x: string): string { return t(x); }", []string{"function f(x: string): string"}},
 		{"function f() { for (const x of a) { t(x) } }", []string{"function f()", "for (const x of a)"}},
-		{"if (ok) { a(); } else { t(x); }", []string{"else"}},
+		{"if (ok) { a(); } else { t(x); }", []string{"if (ok) else"}},
 		{"if (ok) { t(x); } else { a(); }", []string{"if (ok)"}},
-		{"if (ok) { a(); } else if (no) { t(x); }", []string{"else if (no)"}},
+		{"if (ok) { a(); } else if (no) { t(x); }", []string{"if (ok) else if (no)"}},
+		{"if (a) { b(); } else if (c) { d(); } else { t(x); }", []string{"if (a) else if (c) else"}},
+		{"if (a) b(); else { t(x); }", []string{"if (a) else"}},
+		{"if (a) return\nelse { t(x); }", []string{"if (a) else"}},
+		{"if (a) { if (b) { c(); } } else { t(x); }", []string{"if (a) else"}},
+		{"if (a) { b(); } const o = { else: { c: t(x) } };", []string{"const o =", "else:"}},
 		{"switch (v) { case \"a\": { t(x); } }", []string{"switch (v)", "case \"a\":"}},
 		{"a.forEach((x) => { t(x); });", []string{"a.forEach((x) =>"}},
 		{"b(); { t(x); }", []string{""}},
@@ -137,6 +182,8 @@ func TestTSContextTellsBlocksApart(t *testing.T) {
 		{"for (const x of a) { t(x); }", "for (const x of b) { t(x); }"},
 		{"for (let i = 0; i < a.length; i++) { t(x); }", "for (let i = 0; i < b.length; i++) { t(x); }"},
 		{"for (const x of get({ k: a })) { t(x); }", "for (const x of get({ k: b })) { t(x); }"},
+		{"if (a) { c(); } else { t(x); }", "if (b) { c(); } else { t(x); }"},
+		{"if (a) { c(); } else if (d) { t(x); }", "if (b) { c(); } else if (d) { t(x); }"},
 		{"a.forEach((x) => { t(x); });", "b.forEach((x) => { t(x); });"},
 		{"const v = <ul>{a.map((x) => t(x))}</ul>;", "const v = <ul>{b.map((x) => t(x))}</ul>;"},
 		{"const v = <ul>{a.map((x) => <li>{t(x)}</li>)}</ul>;", "const v = <ul>{b.map((x) => <li>{t(x)}</li>)}</ul>;"},
@@ -162,6 +209,10 @@ func TestTSContextIsStable(t *testing.T) {
 	requireSameContext(t, "a.ts",
 		"class A extends B implements C { f() { if (a) return g(() => { t(x); }); } }",
 		"class A\n  extends B\n  implements C {\n  f() {\n    if (a)\n      return g(() => {\n        t(x);\n      });\n  }\n}\n")
+	// The other branches' bodies, with and without semicolons.
+	requireSameContext(t, "a.ts",
+		"if (a) { b(); } else if (c) { d(); } else { t(x); }",
+		"if (a) {\n  if (e) { f() } else { g() }\n}\n// else\nelse if (c)\n  h()\nelse {\n  i()\n  t(x)\n}\n")
 	// Neighbouring callbacks' bodies, table rows and object members.
 	requireSameContext(t, "a.ts",
 		"p.then(() => { a(); }).then((x) => { t(x); });",

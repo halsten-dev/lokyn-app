@@ -185,6 +185,36 @@ func TestScanUnreadableFile(t *testing.T) {
 	requireBroken(t, result, "a.ts")
 }
 
+func TestScanThroughSymbolicLink(t *testing.T) {
+	parent := t.TempDir()
+	root, link := filepath.Join(parent, "module", "app"), filepath.Join(parent, "link")
+	// The module file is above the project, so only the real path leads to it.
+	writeSource(t, parent, "module/go.mod", "module example.org/m\n")
+	writeSource(t, root, "text/tr.go", "package text\nimport \"github.com/halsten-dev/lokyn\"\nfunc Tr(key string) string { return lokyn.L(key) }\n")
+	writeSource(t, root, "a.go", "package app\nimport \"example.org/m/app/text\"\nfunc f(s string) { text.Tr(\"Go\"); text.Tr(s) }\n")
+	writeSource(t, root, "web/b.ts", "t(\"TS\"); t(name);\n")
+	project := newTestProject(t, root, "translations", "en")
+	if err := ProjectSave(&project); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, link); err != nil {
+		t.Skipf("links cannot be created: %v", err)
+	}
+
+	direct, linked := scan(t, NewScanner(root)), scan(t, NewScanner(link))
+	requireKeys(t, direct, "Go", "TS")
+	if len(direct.Vars) != 2 || !reflect.DeepEqual(linked, direct) {
+		t.Fatalf("through the link:\n%+v\ndirectly:\n%+v", linked, direct)
+	}
+	opened, err := OpenProject(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.LocationPath != link {
+		t.Fatalf("LocationPath = %q, want %q", opened.LocationPath, link)
+	}
+}
+
 func TestScanMissingRoot(t *testing.T) {
 	if _, err := NewScanner(filepath.Join(t.TempDir(), "missing")).Scan(); err == nil {
 		t.Fatal("scanning a missing folder succeeded")
