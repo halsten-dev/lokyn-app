@@ -34,6 +34,7 @@ type scanFrame struct {
 	mode     scanMode
 	depth    int
 	text     int // Where a JSX element starts in the headers' text.
+	nameEnd  int // Where the name of a JSX element ends in the source.
 	brackets int // The headers' open brackets before a template's "${".
 }
 
@@ -56,6 +57,8 @@ type typeScriptFile struct {
 	headers headerTracker
 	read    int // Just past the first byte of the last token in the headers.
 	comment int // Where the last comment in a JSX tag ends; it stays out of the headers.
+
+	closed map[int]bool // The elements with a closing tag, once needed; see isClosed.
 
 	// line is the line at lineOffset and starts at lineStart; calls arrive in
 	// source order, so lines are counted incrementally and the scan stays linear.
@@ -92,11 +95,12 @@ func (f *typeScriptFile) push(mode scanMode) {
 	}
 }
 
-// pushElement enters the tag of a JSX element, in code or in another element.
-func (f *typeScriptFile) pushElement(inCode bool) {
+// pushElement enters the JSX tag opening at i, in code or in another element.
+func (f *typeScriptFile) pushElement(i int, inCode bool) {
 	text := f.headers.element(inCode)
 	f.push(jsxTag)
-	f.frames[len(f.frames)-1].text = text
+	top := &f.frames[len(f.frames)-1]
+	top.text, top.nameEnd = text, elementNameEnd(f.src, i+1)
 }
 
 func (f *typeScriptFile) pop() {
@@ -156,8 +160,8 @@ func (f *typeScriptFile) codeToken(i int) int {
 	case c == '/' && f.operandExpected():
 		next = regexEnd(src, i)
 		f.headers.literal(src[i:next])
-	case c == '<' && f.jsx && f.operandExpected() && jsxTagStart(src, i+1):
-		f.pushElement(true)
+	case c == '<' && f.jsx && f.operandExpected() && f.startsElement(i):
+		f.pushElement(i, true)
 		return i + 1
 	case c == '{':
 		f.headers.openCode(f.prev, f.word)
@@ -212,6 +216,11 @@ func (f *typeScriptFile) tag(i int) int {
 			f.headers.tagToken(f.src[i:next], false)
 		}
 		return next
+	case c == '<' && i == f.frames[len(f.frames)-1].nameEnd:
+		// Type arguments, as in <List<Row> rows={…}>. Their '>' does not end the tag.
+		if end, ok := typeArgumentsEnd(f.src, i); ok {
+			return end
+		}
 	case c == '/' && i+1 < len(f.src) && f.src[i+1] == '>':
 		f.endElement()
 		return i + 2
@@ -239,7 +248,7 @@ func (f *typeScriptFile) children(i int) int {
 			}
 			return len(f.src)
 		}
-		f.pushElement(false)
+		f.pushElement(i, false)
 	default:
 		if end := bytes.IndexAny(f.src[i:], "{<"); end >= 0 {
 			return i + end
@@ -247,25 +256,6 @@ func (f *typeScriptFile) children(i int) int {
 		return len(f.src)
 	}
 	return i + 1
-}
-
-// jsxTagStart reports whether a '<' before i opens a JSX element rather than
-// a generic arrow function's type parameters: <T,>, <T = U> or <T extends U>.
-func jsxTagStart(src []byte, i int) bool {
-	switch {
-	case i >= len(src):
-		return false
-	case src[i] == '>':
-		return true // A fragment.
-	case !isIdentifierByte(src[i]) || '0' <= src[i] && src[i] <= '9':
-		return false
-	}
-	next := skipSpace(src, identifierEnd(src, i))
-	if next >= len(src) || src[next] == ',' || src[next] == '=' {
-		return false
-	}
-	word := identifierEnd(src, next)
-	return string(src[next:word]) != "extends" || word >= len(src) || !isSpace(src[word])
 }
 
 // enterTemplateText skips template text from i and, if it stops at a

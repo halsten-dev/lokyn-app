@@ -264,3 +264,81 @@ export const half = (n: number) => n / 2 < 1 ? t("Small") : t("Large");
 `,
 	}, "Entries", "Pick an entry", "Close", "Search…", "No entry matches.", "Delete %s?", "Small", "Large", "%d entries")
 }
+
+// Each construct is followed by a key in plain code, which is hidden when a type
+// is taken for an element: only braces hold code there.
+func TestTSXTypesAreNotElements(t *testing.T) {
+	for _, source := range []string{
+		`type A = { hold: <R>(work: R) => R };`,
+		`type A = <R>(work: () => Promise<R>) => Promise<R>;`,
+		`type A = B | <R>(work: R) => R;`,
+		`function f(hold: <R>(work: R) => R) { }`,
+		`function f(hold: < R >(work: R) => R, other: <R>(work: R) => R) { }`,
+		`interface A { <T>(x: T): T; new <T>(x: T): T; get?<T>(x: T): T; run: () => void }`,
+		`interface A { <T>(x: T); }`,
+		`const f = <T,>(x: T) => x;`,
+		`const f = <const T,>(x: T) => x;`,
+		`const f = <T extends U>(x: T) => x;`,
+		`const f = <const T extends U>(x: T) => x;`,
+		`const f = <T, U>(x: T, y: U) => x;`,
+		`const f = async <T,>(x: T) => x;`,
+		`class A { run: <T>(x: T) => T = (x) => x; all = new Map<string, Row>(); do = <T,>(x: T) => x; }`,
+		`class A { delete<T>(x: T) { return x; } }`,
+		`const [a, b] = createSignal<Row>(c);`,
+		`api.delete<Row>(url);`,
+		`api.delete<Row.Id>(url);`,
+		`const a = of<Row[]>(b);`,
+		`const a = of<Row | null>(b);`,
+		`const a = get!<Row>(b);`,
+		// The same name is an element elsewhere.
+		`type A = { hold: <R>(work: R) => R }; const b = <R>(c) <R /> <R d={() => 1}>e</R></R>;`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			requireOnlyKeys(t, map[string]string{"a.tsx": source + "\nconst z = t(\"After\");"}, "After")
+		})
+	}
+}
+
+// An apostrophe in the text hides what follows it when the text is read as code.
+func TestTSXElementsAreNotTypes(t *testing.T) {
+	for _, source := range []string{
+		`const a = cond ? b : <B>(it's) {t("In")}</B>;`,
+		`const a = cond ? b : <B>(it's) => {t("In")}</B>;`,
+		`const a = <b>(it's): {t("In")}</b>;`,
+		`const a = <>(it's) {t("In")}</>;`,
+		`const a = <B>(it's <B>(isn't)</B> <B c={d > e} /> <B/>) {t("In")}</B>;`,
+		`const a = <B c={() => <B>(it's)</B>}>(it's) {t("In")}</B>;`,
+		`const a = <B c="/>">(it's) {t("In")}</B>;`,
+		`const a = <A.B>(it's) {t("In")}</A.B>;`,
+		`const a = <my-b>(it's) {t("In")}</my-b>;`,
+		`const a = <B c={d} />, b = t("In");`,
+		`const a = <B />, b = t("In");`,
+		`const a = !<B>(it's) {t("In")}</B>;`,
+		// Type arguments of the element itself.
+		`const a = <B<Row> c={d}>it's {t("In")}</B>;`,
+		`const a = <B<Row> c={d} />, b = t("In");`,
+		`const a = <B<Map<string, () => { e: ">" }>>>(it's) {t("In")}</B>;`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			requireOnlyKeys(t, map[string]string{"a.tsx": source + "\nconst z = t(\"After\");"}, "In", "After")
+		})
+	}
+}
+
+func TestTSXHalfWrittenElements(t *testing.T) {
+	for _, source := range []string{
+		`const a = <B>(it's {t("In")}`,
+		`const a = <B c={t("In")}`,
+		`const a = <B<Row c={t("In")}`,
+		`const a = <B< c={t("In")}`,
+		`const a = <B><C>{t("In")}</B>;`,
+		// The unfinished tag runs into a type that is not its own.
+		`const a = <B c={d} ; let e: F<G>; /* it's */ if (e) {t("In")} /* it's */`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			keys := discoverTestSources(t, map[string]string{"a.tsx": source + "\nconst z = <p>{t(\"After\")}</p>;"})
+			requireDiscoveredKey(t, keys, "In", false)
+			requireDiscoveredKey(t, keys, "After", false)
+		})
+	}
+}
