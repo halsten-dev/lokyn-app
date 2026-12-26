@@ -74,6 +74,8 @@ func TestGoOrigin(t *testing.T) {
 		{"func f() { r := a(); if c { r = b() } else { r = d() }; m := g(r); lokyn.L(m) }",
 			[]string{"m := g(r)", "r := a(); r = b(); r = d()"}},
 		{"func f() { r := a(); if c { r = b() } else { m := g(r); lokyn.L(m) } }", []string{"m := g(r)", "r := a(); r = b()"}},
+		// The first round of a loop comes before its post statement.
+		{"func f() { r := a(); for ; c; r = b() { m := g(r); lokyn.L(m) } }", []string{"m := g(r)", "r := a(); r = b()"}},
 		{"func f() { err := x(); if err = y(); err != nil { }; m := g(err); lokyn.L(m) }", []string{"m := g(err)", "err = y()"}},
 	} {
 		requireOrigin(t, "a.go", goHeader+tc.source+"\n", tc.want...)

@@ -14,10 +14,11 @@ import (
 type goOrigins struct {
 	variables map[types.Object]*originVariable
 	inits     map[ast.Stmt]bool // The "v := f()" of "if v := f(); v".
+	posts     map[ast.Stmt]bool // The "v = f()" of "for ; ; v = f()".
 }
 
 func newGoOrigins() *goOrigins {
-	return &goOrigins{variables: make(map[types.Object]*originVariable), inits: make(map[ast.Stmt]bool)}
+	return &goOrigins{variables: make(map[types.Object]*originVariable), inits: make(map[ast.Stmt]bool), posts: make(map[ast.Stmt]bool)}
 }
 
 // visit collects the declarations and assignments of node, which block encloses.
@@ -27,7 +28,7 @@ func (o *goOrigins) visit(node ast.Node, block *goBlock, info *types.Info) {
 	case *ast.IfStmt:
 		o.inits[n.Init] = true
 	case *ast.ForStmt:
-		o.inits[n.Init] = true
+		o.inits[n.Init], o.posts[n.Post] = true, true
 	case *ast.SwitchStmt:
 		o.inits[n.Init] = true
 	case *ast.TypeSwitchStmt:
@@ -93,8 +94,10 @@ func (o *goOrigins) add(name ast.Expr, node ast.Node, block *goBlock, info *type
 		variable = &originVariable{}
 		o.variables[object] = variable
 	}
+	post, _ := node.(ast.Stmt)
+	isPost := post != nil && o.posts[post] // Not run yet in the first round.
 	variable.statements = append(variable.statements, &originStatement{
-		order: int(node.Pos()), block: block.extent(),
+		order: int(node.Pos()), block: block.extent(), conditional: isPost,
 		read: func() (string, []*originVariable) {
 			var made []*originVariable
 			if assign, ok := node.(*ast.AssignStmt); ok && assign.Tok != token.ASSIGN && assign.Tok != token.DEFINE {
