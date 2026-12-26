@@ -358,6 +358,32 @@ Draws the first window off screen. Without `--dark` it is light even on a dark d
 the live window follows the system. It shows the first frame only: to picture a state,
 set properties before `app.Run`. For later states use the automation `screenshot` tool.
 
+**A locked or switched-off screen stops `wails3 shot`** and the `screenshot` tool: the
+compositor sends no frames, and the message is "the application opened no window in
+1m0s". A headless compositor works meanwhile (run). It has its own session bus, so a
+running app is not mistaken for the first instance:
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY WAILS_SHOT=/abs/light.png \
+	dbus-run-session -- kwin_wayland --virtual --no-lockscreen --width 1280 --height 800 \
+	--socket lokyn-test --exit-with-session "/abs/lokyn /abs/project"
+```
+
+Set `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to temporary folders.
+`WAILS_SHOT_DARK=1`, `WAILS_SHOT_WIDTH` and `WAILS_SHOT_HEIGHT` are the options of
+`wails3 shot`, which cannot pass arguments to the app. The shot is taken after 30
+frames, so what a short goroutine sets is in it.
+
+## Layout and focus pitfalls (run, live)
+
+- Text that wraps gets too little height, and is then painted on one line past the
+  edge, inside a column that is centred with `Align(AlignCenter)` in a `ScrollArea`.
+  Centre it with a row instead: `FlexRow(FlexColumn(...).Grow(1).Basis(Px(0)).MaxWidth(...))`
+  `.Fluid().Justify(JustifyCenter).Align(AlignStart)`.
+- `NewTagInput`: Tab stops at its frame, `<id>::field`, where typed text is lost. Turn
+  that stop off with `WithTabStop` on `Children[0]`. Its own messages and the names of
+  its remove buttons are English only: `AllowDuplicates` avoids the first.
+
 ## Not verified
 
 - Physical keyboard and mouse input. Injected events skip GTK's key handling, so dead

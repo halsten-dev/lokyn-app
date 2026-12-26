@@ -1,0 +1,194 @@
+// Package ui is the window of the app. It shows the rules of the workspace and has none
+// of its own.
+package ui
+
+import (
+	"sync"
+	"sync/atomic"
+
+	"github.com/halsten-dev/lokyn"
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+
+	"github.com/halsten-dev/lokyn-app/internal/settings"
+	"github.com/halsten-dev/lokyn-app/internal/watch"
+	"github.com/halsten-dev/lokyn-app/internal/workspace"
+)
+
+// Config holds what the app needs from the system.
+type Config struct {
+	Settings settings.Settings
+	// SettingsErr tells why the settings could not be read. As long as it is set,
+	// nothing is saved over them.
+	SettingsErr error
+	ConfigDir   string // Of the settings.
+	StateDir    string // Of the recovery drafts.
+	Path        string // A folder to open at the start, or empty.
+	// PickFolder asks the user for a folder. It returns "" if the user cancels, and is
+	// never called on the UI thread.
+	PickFolder func(title string) (string, error)
+}
+
+// The pages.
+const (
+	pageStart     = "start"
+	pageCreate    = "create"
+	pageWorkspace = "workspace"
+	pageSettings  = "settings"
+)
+
+// App is the content of the window. Its exported methods can be called from any
+// goroutine.
+//
+// Fluid UI runs every Do action of a window one after the other, so nothing slow is done
+// in one, nor on the UI thread: it gets a goroutine of its own, and properties and post
+// bring the result back.
+type App struct {
+	config Config
+	ui     atomic.Pointer[fluidui.UI]
+
+	page        *fluidui.Property[string]
+	loading     *fluidui.Property[string] // What is being opened, for the user, or empty.
+	cancellable *fluidui.Property[bool]
+	problem     *fluidui.Property[string] // Why the last action failed, or empty.
+
+	recent *fluidui.Property[[]recentProject]
+	create createForm
+	view   *fluidui.Property[projectView]
+	// watching and scanning tell why the window may be out of date, or are empty.
+	watching, scanning *fluidui.Property[string]
+	// outside tells that files and unexported edits have both changed.
+	outside    *fluidui.Property[bool]
+	deciding   *fluidui.Property[bool] // The draft is being restored or discarded.
+	askDiscard *fluidui.Property[bool]
+
+	picking atomic.Bool
+	saving  sync.Mutex // Held while the settings are written. Taken before mu.
+	// switching is held while the open project is replaced or closed, which can take
+	// some time. Never taken on the UI thread. Taken before mu.
+	switching  sync.Mutex
+	refreshing sync.Mutex // Keeps an older view from replacing a newer one.
+
+	mu       sync.Mutex // Guards what follows and is only held for a moment.
+	settings settings.Settings
+	opening  int // Counts the requests to open a project. Only the newest one matters.
+	session  *session
+
+	// Replaced by tests.
+	openWorkspace func(dir string, o workspace.Options) (*workspace.Workspace, error)
+	startWatch    func(root string, extra []string, on func(watch.Kind)) (stop func(), err error)
+	closed        func(root string) // Told when a project that nobody waits for is closed.
+}
+
+func New(c Config) *App {
+	a := &App{
+		config:        c,
+		page:          fluidui.NewProperty(pageStart),
+		loading:       fluidui.NewProperty(""),
+		cancellable:   fluidui.NewProperty(false),
+		problem:       fluidui.NewProperty(""),
+		recent:        fluidui.NewProperty([]recentProject(nil)),
+		create:        newCreateForm(),
+		view:          fluidui.NewProperty(projectView{}),
+		watching:      fluidui.NewProperty(""),
+		scanning:      fluidui.NewProperty(""),
+		outside:       fluidui.NewProperty(false),
+		deciding:      fluidui.NewProperty(false),
+		askDiscard:    fluidui.NewProperty(false),
+		settings:      c.Settings,
+		openWorkspace: workspace.Open,
+		startWatch:    watch.Start,
+		closed:        func(string) {},
+	}
+	a.showRecent(c.Settings.Recent)
+	return a
+}
+
+// Attach gives the app the UI that shows its Content, and starts it.
+func (a *App) Attach(ui *fluidui.UI) {
+	a.ui.Store(ui)
+	if locale, err := fluidui.NewLocale(a.config.Settings.Language); err == nil {
+		ui.SetLocale(locale) // The toolkit's own words.
+	}
+	go a.checkRecent()
+	if a.config.Path != "" {
+		a.OpenProject(a.config.Path)
+	} else {
+		a.focus(openButton)
+	}
+}
+
+// Content is everything in the window.
+func (a *App) Content() fluidui.Element {
+	pages := fluidui.Pages(a.page).
+		Page(pageStart, a.startPage()).
+		Page(pageCreate, a.createPage()).
+		Page(pageWorkspace, a.workspacePage()).
+		Page(pageSettings, a.settingsPage())
+	return fluidui.FlexColumn(
+		notice("problem", fluidui.ToneDestructive, a.problem,
+			fluidui.Button(lokyn.L("Close")).ID("problem-dismiss").Variant(fluidui.Ghost).Small().
+				OnClick(func() { a.problem.Set("") })).Margin(16, 24, 0, 24),
+		a.loadingPanel(),
+		fluidui.FlexColumn(pages).Fluid().Grow(1).MinHeight(fluidui.Px(0)).
+			BindVisible(fluidui.Computed(a.loading, func(what string) bool { return what == "" })),
+		a.discardDialog(),
+	).Fill()
+}
+
+// loadingPanel takes the place of the pages, so that nothing below can be used.
+func (a *App) loadingPanel() fluidui.Element {
+	return fluidui.FlexColumn(
+		fluidui.NewSpinner(),
+		fluidui.Text("").ID("loading").BindText(a.loading).TextAlign(fluidui.TextAlignCenter),
+		fluidui.Button(lokyn.L("Cancel")).ID("cancel-opening").Variant(fluidui.Outline).
+			BindVisible(a.cancellable).OnClick(a.cancelOpening),
+	).Gap(16).Padding(24).Grow(1).Fluid().Align(fluidui.AlignCenter).Justify(fluidui.JustifyCenter).
+		BindVisible(filled(a.loading))
+}
+
+// post runs f on the UI thread, if there is a window.
+func (a *App) post(f func(ui *fluidui.UI)) {
+	if ui := a.ui.Load(); ui != nil {
+		ui.Post(func() { f(ui) })
+	}
+}
+
+// focus moves the keyboard focus to a control of a page that was just shown, unless the
+// user is somewhere already.
+func (a *App) focus(id string) {
+	a.post(func(ui *fluidui.UI) {
+		if ui.Focused() == "" {
+			ui.FocusWidget(id)
+		}
+	})
+}
+
+// setField changes a text field from outside, but never under the user's hands.
+func (a *App) setField(id string, field *fluidui.Property[string], text string) {
+	a.post(func(ui *fluidui.UI) {
+		if ui.Focused() != id {
+			field.Set(text)
+		}
+	})
+}
+
+// fail tells the user why an action failed.
+func (a *App) fail(err error) { a.problem.Set(message(err)) }
+
+// updateSettings changes the settings and saves them, unless that would replace settings
+// that could not be read. Not to be called on the UI thread.
+func (a *App) updateSettings(change func(*settings.Settings)) {
+	a.saving.Lock()
+	defer a.saving.Unlock()
+	a.mu.Lock()
+	change(&a.settings)
+	s := a.settings
+	a.mu.Unlock()
+	a.showRecent(s.Recent)
+	if a.config.SettingsErr != nil {
+		return
+	}
+	if err := settings.Save(a.config.ConfigDir, s); err != nil {
+		a.fail(err)
+	}
+}

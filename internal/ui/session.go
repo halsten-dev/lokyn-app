@@ -1,0 +1,148 @@
+package ui
+
+import (
+	"context"
+	"path/filepath"
+	"sync"
+
+	"github.com/halsten-dev/lokyn"
+
+	"github.com/halsten-dev/lokyn-app/engine"
+	"github.com/halsten-dev/lokyn-app/internal/watch"
+	"github.com/halsten-dev/lokyn-app/internal/workspace"
+)
+
+// session is the open project with the work that goes on for it.
+type session struct {
+	ws   *workspace.Workspace
+	root string
+	// changed holds a value if the workspace has changed since watch looked.
+	changed chan struct{}
+
+	mu      sync.Mutex
+	ctx     context.Context // Nil while no work is taken.
+	cancel  context.CancelFunc
+	running sync.WaitGroup
+}
+
+func newSession(w *workspace.Workspace) *session {
+	return &session{ws: w, root: w.Project().LocationPath, changed: make(chan struct{}, 1)}
+}
+
+// run starts a job on its own goroutine, unless the project is being closed. The job must
+// end soon after its context does: leaving the project waits for it.
+func (s *session) run(job func(context.Context)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx == nil {
+		return false
+	}
+	ctx := s.ctx
+	s.running.Go(func() { job(ctx) })
+	return true
+}
+
+// stop cancels all jobs, waits for them and takes no more.
+func (s *session) stop() {
+	s.mu.Lock()
+	if s.ctx != nil {
+		s.cancel()
+		s.ctx = nil
+	}
+	s.mu.Unlock()
+	s.running.Wait()
+}
+
+// begins lets a session work: it follows the workspace and the files.
+func (a *App) begins(s *session) {
+	s.mu.Lock()
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.mu.Unlock()
+	s.ws.OnChange(func() {
+		a.refresh(s)
+		select {
+		case s.changed <- struct{}{}:
+		default:
+		}
+	})
+	a.refresh(s)
+	s.run(func(ctx context.Context) { a.watch(ctx, s) })
+}
+
+// watch keeps the project's files watched. It starts again when the export folder is
+// another one, on a goroutine of its own: the change can come from a callback of the
+// watcher, which must not stop it.
+func (a *App) watch(ctx context.Context, s *session) {
+	stop := func() {}
+	defer func() { stop() }()
+	for first, watched := true, ""; ; first = false {
+		if folder := s.ws.Project().ExportDir; first || folder != watched {
+			stop()
+			watched = folder
+			a.watching.Set("")
+			var err error
+			stop, err = a.startWatch(s.root, []string{engine.PROJECT_DIR_NAME, filepath.FromSlash(folder)},
+				func(kind watch.Kind) { a.filesChanged(s, kind) })
+			if err != nil {
+				stop = func() {}
+				a.watching.Set(watchMessage(err))
+			}
+			// What changed before the watching began was not told.
+			a.checkDisk(s)
+			if ctx.Err() == nil {
+				a.rescan(s)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.changed:
+		}
+	}
+}
+
+func (a *App) filesChanged(s *session, kind watch.Kind) {
+	switch kind {
+	case watch.Sources:
+		a.rescan(s)
+	case watch.ProjectFiles:
+		a.checkDisk(s)
+	case watch.Incomplete:
+		a.watching.Set(watchMessage(nil))
+	}
+}
+
+func (a *App) rescan(s *session) {
+	if err := s.ws.Rescan(); err != nil {
+		a.scanning.Set(message(err))
+	} else {
+		a.scanning.Set("")
+	}
+}
+
+func (a *App) checkDisk(s *session) {
+	changed, err := s.ws.CheckDisk()
+	if err != nil {
+		a.fail(err)
+		return
+	}
+	a.outside.Set(changed && s.ws.Dirty())
+}
+
+// rescanNow is for the user, who also expects changed project files to be noticed.
+func (a *App) rescanNow() {
+	if s := a.current(); s != nil {
+		s.run(func(context.Context) {
+			a.checkDisk(s)
+			a.rescan(s)
+		})
+	}
+}
+
+func watchMessage(err error) string {
+	text := lokyn.L("Not all changes to the files are noticed automatically. Choose Rescan after you change them.")
+	if err != nil {
+		text += "\n" + detail(err)
+	}
+	return text
+}
