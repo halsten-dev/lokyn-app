@@ -209,16 +209,20 @@ func (a *App) answerExport(do func(*exportQuestion) bool) {
 		if s != q.session {
 			return
 		}
-		if do(q) {
+		settled := func() {
 			a.post(func(*fluidui.UI) {
 				if e.question == q {
 					e.open.Set(false)
 				}
 			})
+		}
+		if do(q) {
+			settled()
 			return
 		}
 		next, err := a.askable(ctx, s, q.leaving)
 		if err != nil {
+			settled() // The message would be behind the question, which nothing can answer now.
 			a.exportFailed(err)
 			return
 		}

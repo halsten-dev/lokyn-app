@@ -57,7 +57,8 @@ func (r ExportReport) sameAs(other ExportReport) bool {
 }
 
 // CheckExport tells what an export would do now. It writes nothing. If the files
-// cannot be read, the rest of the report is still complete.
+// cannot be read, or if one that changed outside is not a valid translation file, the rest
+// of the report is still complete, but cannot be exported.
 func (w *Workspace) CheckExport() (ExportReport, error) {
 	changed, disk, err := w.changedOnDisk()
 
@@ -97,7 +98,8 @@ func (w *Workspace) report() ExportReport {
 }
 
 // changedOnDisk compares the project's files with what was loaded or written. It also
-// returns what they hold now.
+// returns what they hold now. It fails if one that changed cannot be read as a translation
+// file, so that no export replaces it.
 func (w *Workspace) changedOnDisk() ([]string, engine.Stamps, error) {
 	w.filing.Lock()
 	defer w.filing.Unlock()
@@ -113,6 +115,18 @@ func (w *Workspace) changedOnDisk() ([]string, engine.Stamps, error) {
 		return nil, nil, err
 	}
 	changed := engine.ChangedFiles(stamps, now, paths)
+	if len(changed) > 0 {
+		// Nobody can agree to replace a file without knowing which texts go with it.
+		files, err := engine.LoadTranslations(&project)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, path := range paths[1:] { // They can have changed again. What counts is what was read.
+			delete(now, path)
+		}
+		maps.Copy(now, files.Stamps)
+		changed = engine.ChangedFiles(stamps, now, paths)
+	}
 	for i, path := range changed {
 		changed[i] = w.relative(path)
 	}
@@ -142,7 +156,8 @@ func (w *Workspace) file(operation func() (bool, error)) error {
 
 // Export writes the translations and the link decisions into the project, all files
 // or none. If files were added, removed or changed since they were loaded, nothing is
-// written and the error is ErrChangedOnDisk, unless overwrite is true. It is refused
+// written and the error is ErrChangedOnDisk, unless overwrite is true. Even then no
+// translation file is replaced that cannot be read. It is refused
 // with ErrTranslating while a translation runs. Edits made meanwhile are kept, but not
 // exported. Undo and redo stay available.
 func (w *Workspace) Export(overwrite bool) error {
@@ -180,6 +195,9 @@ func (w *Workspace) export(allowed func() (engine.Stamps, error)) error {
 		exported := w.current
 		project := w.projectWithLinks()
 		w.mu.Unlock()
+		if err == nil && expected == nil {
+			_, err = engine.LoadTranslations(&project)
+		}
 		if err != nil {
 			return false, err
 		}

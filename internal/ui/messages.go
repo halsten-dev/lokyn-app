@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/halsten-dev/lokyn"
@@ -143,6 +144,11 @@ func message(err error) string {
 			text = lokyn.L(`"%s" is in the list twice. Remove one.`)
 		}
 		return about(fmt.Sprintf(text, language.Language), language)
+	}
+	var twice *engine.DuplicateKeyError
+	if errors.As(err, &twice) {
+		return about(fmt.Sprintf(lokyn.L(`%s has the key "%s" twice with different texts, in lines %s and %s. Remove one of the two from the file and try again.`),
+			twice.File, oneLine(string(twice.Key)), strconv.Itoa(twice.Lines[0]), strconv.Itoa(twice.Lines[1])), twice)
 	}
 	var folder *notFolderError
 	if errors.As(err, &folder) {

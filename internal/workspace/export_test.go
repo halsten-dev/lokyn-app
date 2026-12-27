@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -569,4 +571,89 @@ func TestCheckExportOfKeysMadeByHand(t *testing.T) {
 	if r, err = w.CheckExport(); err != nil || len(r.EmptyManual) != 0 {
 		t.Errorf("report = %+v, %v", r, err)
 	}
+}
+
+// twice has a key with two texts, as a merge of two branches can leave it.
+const twice = "{\n\t\"a\": \"first\",\n\t\"b\": \"B\",\n\t\"a\": \"second\"\n}\n"
+
+func TestOpenWithAKeyTwice(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a")), "tr/fr.json": twice})
+	before := snapshot(t, root)
+	_, err := Open(root, Options{})
+	var duplicate *engine.DuplicateKeyError
+	if !errors.As(err, &duplicate) || duplicate.Key != "a" || duplicate.Lines != [2]int{2, 4} || duplicate.File != filepath.Join(root, "tr", "fr.json") {
+		t.Errorf("err = %v", err)
+	}
+	requireSnapshot(t, root, before)
+
+	write(t, root, files{"tr/fr.json": `{"a": "same", "a": "same"}`})
+	w := open(t, root)
+	requireTexts(t, w, "a", "en= fr=same")
+}
+
+// No export replaces a translation file that cannot be read, since nobody can tell which
+// texts go with it.
+func TestExportOverAnUnreadableFile(t *testing.T) {
+	for name, content := range map[string]string{"key twice": twice, "half": `{"a": "A`} {
+		for _, edited := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, edited: %v", name, edited), func(t *testing.T) {
+				root := newProject(t, files{"a.go": source(calls("a")), "tr/en.json": `{"a": "A"}`, "tr/fr.json": `{"a": "F"}`})
+				w := openDraft(t, root, t.TempDir())
+				want := "en=A fr=F"
+				if edited {
+					must(t, w.SetText("a", "en", FormOne, "mine"))
+					want = "en=mine fr=F"
+				}
+				write(t, root, files{"tr/fr.json": `{"a": "outside"}`})
+				seen, err := w.CheckExport()
+				must(t, err)
+				write(t, root, files{"tr/fr.json": content})
+				before := snapshot(t, root)
+
+				names := func(what string, err error) {
+					t.Helper()
+					if err == nil || !strings.Contains(err.Error(), "fr.json") || errors.Is(err, ErrChangedOnDisk) {
+						t.Errorf("%s: %v", what, err)
+					}
+				}
+				if changed, err := w.CheckDisk(); edited && (err != nil || !changed) {
+					t.Errorf("CheckDisk: %v, %v", changed, err)
+				} else if !edited {
+					names("CheckDisk", err)
+				}
+				names("Reload", w.Reload())
+				report, err := w.CheckExport()
+				names("CheckExport", err)
+				if err := w.ExportReported(report); err == nil {
+					t.Error("exported a report of files that cannot be read")
+				}
+				requireError(t, w.ExportReported(seen), ErrChangedOnDisk)
+				requireError(t, w.Export(false), ErrChangedOnDisk)
+				names("Export", w.Export(true))
+				requireSnapshot(t, root, before)
+				requireTexts(t, w, "a", want)
+				requireDirty(t, w, edited)
+
+				write(t, root, files{"tr/fr.json": `{"a": "corrected"}`})
+				report, err = w.CheckExport()
+				must(t, err)
+				must(t, w.ExportReported(report))
+				requireTexts(t, open(t, root), "a", want)
+			})
+		}
+	}
+}
+
+func TestUpdateProjectWithAKeyTwice(t *testing.T) {
+	root := newProject(t, files{"a.go": source(calls("a")), "tr/en.json": `{"a": "A"}`, "tr/de.json": twice, "other/fr.json": twice})
+	w := open(t, root)
+	before := snapshot(t, root)
+	for _, err := range []error{w.UpdateProject("tr", []string{"en", "fr", "de"}), w.UpdateProject("other", []string{"en", "fr"})} {
+		var duplicate *engine.DuplicateKeyError
+		if !errors.As(err, &duplicate) {
+			t.Errorf("err = %v", err)
+		}
+	}
+	requireSnapshot(t, root, before)
+	requireTexts(t, w, "a", "en=A fr=")
 }

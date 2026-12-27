@@ -52,6 +52,14 @@ func TestOpenBadPath(t *testing.T) {
 	if x.on("problem") {
 		t.Error("the message cannot be closed")
 	}
+
+	twice := newProject(t, "twice")
+	write(t, twice, files{"tr/fr.json": keyTwice})
+	a.OpenProject(twice)
+	x.waitText(filepath.Join(twice, "tr", "fr.json") + ` has the key "a" twice with different texts, in lines 2 and 4.`)
+	if a.current() != nil {
+		t.Error("the project is open")
+	}
 }
 
 // slowOpen makes opening a folder wait until its channel is closed.

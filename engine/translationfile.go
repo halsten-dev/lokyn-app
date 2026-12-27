@@ -30,7 +30,8 @@ func isBlank(content []byte) bool { return len(bytes.Trim(withoutMark(content), 
 
 // parseTranslations reads the content of a translation file. It accepts what the
 // Lokyn library accepts, except the values that the library would read as no text at
-// all. A blank file holds no translations.
+// all, and a key with two different texts, of which it takes the last one. A blank file
+// holds no translations.
 func parseTranslations(file string, lang Lang, content []byte) (map[Key]Translation, error) {
 	if isBlank(content) {
 		return nil, nil
@@ -49,6 +50,10 @@ func parseTranslations(file string, lang Lang, content []byte) (map[Key]Translat
 	}
 	if offset := loneSurrogate(content); offset >= 0 {
 		return nil, fmt.Errorf("%s: line %d: the escape %s is only half of a character; correct it and try again", file, lineAt(content, offset), content[offset:offset+6])
+	}
+
+	if err := checkDuplicates(file, content); err != nil {
+		return nil, err
 	}
 
 	translations := make(map[Key]Translation, len(entries))

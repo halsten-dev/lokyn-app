@@ -321,3 +321,73 @@ func TestExportWarnsAboutLeftOutEdits(t *testing.T) {
 	x.click("export-confirm")
 	x.wait(func() bool { return len(a.current().ws.LeftOut()) == 0 && !x.on("left-out") })
 }
+
+const keyTwice = "{\n\t\"a\": \"first\",\n\t\"b\": \"B\",\n\t\"a\": \"second\"\n}\n"
+
+// Such a file comes from a merge while the project is open. The app names it, and no way
+// leads to replacing it, whatever is on screen.
+func TestExportOverAKeyTwice(t *testing.T) {
+	t.Parallel()
+	told := func(a *App, x *harness) {
+		t.Helper()
+		x.wait(func() bool { return strings.Contains(a.problem.Get(), "lines 2 and 4") && !a.exporting.busy.Get() })
+		if text := x.find("problem-text").Text; !x.on("problem") || !strings.Contains(text, "fr.json") || !strings.Contains(text, `"a"`) {
+			t.Errorf("the message is %q", text)
+		}
+		if x.on("export-confirm") {
+			t.Error("the message is behind a question")
+		}
+		if got := a.disk(t, "tr/fr.json"); got != keyTwice {
+			t.Errorf("fr.json holds %q", got)
+		}
+	}
+	corrected := func(a *App, x *harness, want string) {
+		t.Helper()
+		write(t, a.current().root, files{"tr/fr.json": `{"a": "first", "b": "B"}`})
+		x.click(exportButton)
+		x.waitOn("export-confirm")
+		x.click("export-confirm")
+		x.wait(func() bool { return !a.current().ws.Dirty() && !x.on("export-confirm") })
+		a.requireDisk(t, "tr/fr.json", want)
+	}
+	t.Run("without edits", func(t *testing.T) {
+		a, x := project(t, twoKeys)
+		write(t, a.current().root, files{"tr/fr.json": keyTwice})
+		told(a, x) // By itself.
+		x.click("problem-dismiss")
+		x.click(exportButton)
+		told(a, x)
+		if a.text("a", "fr") != "Ah" {
+			t.Error("the texts loaded before are gone")
+		}
+		write(t, a.current().root, files{"tr/fr.json": `{"a": "first", "b": "B"}`})
+		x.wait(func() bool { return a.text("a", "fr") == "first" })
+	})
+	t.Run("with edits", func(t *testing.T) {
+		a, x := edited(t, twoKeys)
+		write(t, a.current().root, files{"tr/fr.json": keyTwice})
+		x.waitOn("outside")
+		for _, button := range []string{"outside-decide", exportButton} {
+			x.click(button)
+			told(a, x)
+			x.click("problem-dismiss")
+		}
+		if a.text("a", "fr") != "mine" || !a.current().ws.Dirty() {
+			t.Error("the edit is gone")
+		}
+		corrected(a, x, `"a": "mine"`)
+	})
+	for _, button := range []string{"export-confirm", "export-reload"} {
+		t.Run("during the question, "+button, func(t *testing.T) {
+			a, x := outsideChange(t)
+			x.pass(700 * ms)
+			write(t, a.current().root, files{"tr/fr.json": keyTwice})
+			x.press1(button)
+			told(a, x)
+			if a.text("a", "en") != "mine" {
+				t.Error("the edit is gone")
+			}
+			corrected(a, x, `"a": "Ah"`)
+		})
+	}
+}

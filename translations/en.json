@@ -51,6 +51,7 @@
 	"%s becomes the main language, which the others are translated from.": "%s becomes the main language, which the others are translated from.",
 	"%s does not exist. It may have been moved or deleted, or its drive is not connected.": "%s does not exist. It may have been moved or deleted, or its drive is not connected.",
 	"%s has edits that are not exported. Export writes them into the project. Discard deletes them for good, with their recovery copy.": "%s has edits that are not exported. Export writes them into the project. Discard deletes them for good, with their recovery copy.",
+	"%s has the key \"%s\" twice with different texts, in lines %s and %s. Remove one of the two from the file and try again.": "%s has the key \"%s\" twice with different texts, in lines %s and %s. Remove one of the two from the file and try again.",
 	"%s is new. Its texts are loaded from %s if there is such a file.": "%s is new. Its texts are loaded from %s if there is such a file.",
 	"%s is not a folder. Choose the folder of your program.": "%s is not a folder. Choose the folder of your program.",
 	"%s was not closed, because its recovery copy is not up to date. All edits are exported. If you leave anyway, the app may offer older edits when you open the project again.": "%s was not closed, because its recovery copy is not up to date. All edits are exported. If you leave anyway, the app may offer older edits when you open the project again.",

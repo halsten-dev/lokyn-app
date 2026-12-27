@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -42,7 +44,10 @@ func TestImportTranslationValues(t *testing.T) {
 			Translation{IsPlural: true, Extra: map[string]string{"ZERO": "z", "Two": ""}},
 		},
 		{"byte order mark", "\uFEFF" + `{"n":"hello"}`, Translation{OneValue: "hello"}},
-		{"last duplicate key wins", `{"n":"first","n":"last"}`, Translation{OneValue: "last"}},
+		{"written twice, the same", "{\"n\":\"a\",\n\"\\u006e\" : \"\\u0061\"}", Translation{OneValue: "a"}},
+		{
+			"plural written twice, in another order", `{"n":{"One":"apple","Other":"apples"},"n":{ "Other":"apples", "One":"apple" }}`, plural,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -103,6 +108,42 @@ func TestImportNamesFileAndLineOfBrokenJSON(t *testing.T) {
 				t.Fatal("no error")
 			}
 			for _, part := range []string{"en.json", test.line} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q does not name %s", err, part)
+				}
+			}
+		})
+	}
+}
+
+// Keeping one of the texts would delete the other one at the next export.
+func TestImportRefusesAKeyWithTwoTexts(t *testing.T) {
+	for name, test := range map[string]struct {
+		content, key string
+		lines        [2]int
+	}{
+		"text":             {"{\n\"n\":\"first\",\n\"m\":\"\",\n\"n\":\"last\"\n}", "n", [2]int{2, 4}},
+		"mark and CRLF":    {"\uFEFF{\r\n\"n\":\"first\",\r\n\"n\":\"last\"}", "n", [2]int{2, 3}},
+		"one line":         {`{"n":"first","n":"last"}`, "n", [2]int{1, 1}},
+		"key with escapes": {"{\"a\":\"1\",\n\"\\u0061\":\"2\"}", "a", [2]int{1, 2}},
+		"line break":       {"{\"a\\nb\":\"1\",\n\"a\\nb\"\n:\n\"2\"}", "a\nb", [2]int{1, 2}},
+		"empty text":       {"{\"n\":\"\",\n\"n\":\"last\"}", "n", [2]int{1, 2}},
+		"plural form":      {"{\"n\":{\"One\":\"a\",\"Other\":\"b\"},\n\"n\":{\"One\":\"a\",\"Other\":\"c\"}}", "n", [2]int{1, 2}},
+		"text and plural":  {"{\"n\":\"a\",\n\"n\":{\"One\":\"a\"}}", "n", [2]int{1, 2}},
+		"no text first":    {"{\"n\":3,\n\"n\":\"a\"}", "n", [2]int{1, 2}},
+		"third differs":    {"{\"n\":\"a\",\n\"n\":\"a\",\n\"n\":\"b\"}", "n", [2]int{1, 3}},
+		"empty key":        {"{\"\":\"a\",\n\"\":\"b\"}", "", [2]int{1, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := importEnglish(t, []byte(test.content))
+			var twice *DuplicateKeyError
+			if !errors.As(err, &twice) {
+				t.Fatalf("err = %v", err)
+			}
+			if filepath.Base(twice.File) != "en.json" || twice.Key != Key(test.key) || twice.Lines != test.lines {
+				t.Errorf("err = %+v, want key %q in lines %v", twice, test.key, test.lines)
+			}
+			for _, part := range []string{"en.json", fmt.Sprintf("%q", test.key), fmt.Sprintf("lines %d and %d", test.lines[0], test.lines[1]), "try again"} {
 				if !strings.Contains(err.Error(), part) {
 					t.Errorf("error %q does not name %s", err, part)
 				}

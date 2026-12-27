@@ -22,6 +22,7 @@ func TestMessages(t *testing.T) {
 	for _, err := range []error{
 		engine.ErrNoProject, engine.ErrChangedOnDisk, engine.ErrExportDir, engine.ErrNoLanguage,
 		&engine.LanguageError{Language: "x"}, &engine.LanguageError{Language: "x", Twice: true},
+		&engine.DuplicateKeyError{File: "/x/fr.json", Key: "k", Lines: [2]int{2, 4}},
 		workspace.ErrNoDraft, workspace.ErrDraftPending, workspace.ErrDraftIncomplete, workspace.ErrLocked,
 		workspace.ErrKeyExists, workspace.ErrKeyEmpty, workspace.ErrNotUnused, workspace.ErrUnknownKey,
 		workspace.ErrUnknownExpression, workspace.ErrExpressionChanged, workspace.ErrKeyType, workspace.ErrNotInactive,
@@ -60,7 +61,7 @@ func TestMessagesKeepTheOuterMeaning(t *testing.T) {
 	t.Parallel()
 	for _, inner := range []error{
 		&fs.PathError{Op: "open", Path: "/x", Err: os.ErrPermission}, &fs.PathError{Op: "open", Path: "/x", Err: os.ErrNotExist},
-		&engine.LanguageError{Language: "x"}, &notFolderError{"/x"}, workspace.ErrUnexported, deepl.ErrBusy,
+		&engine.LanguageError{Language: "x"}, &engine.DuplicateKeyError{File: "/x/fr.json", Key: "k"}, &notFolderError{"/x"}, workspace.ErrUnexported, deepl.ErrBusy,
 		&workspace.DraftLanguagesError{Languages: []engine.Lang{"fr"}},
 		&engine.RollbackError{Cause: errors.New("disk full"), Files: []engine.NotRestored{{Path: "/x", Err: os.ErrPermission}}},
 	} {
