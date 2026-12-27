@@ -60,20 +60,35 @@ type restoredRename struct {
 	singular, plural bool
 	// fitted means that the code used the new key with that type when the draft was restored.
 	// If it did not, the draft was restored all the same, and the code need not use the key
-	// for repeating either. Another type is refused in any case.
+	// for repeating either.
 	fitted bool
+	// before is how the code used the new key then. Another type is refused if it came later:
+	// one from before must not keep the user from the edits after the rename.
+	before codeUse
+}
+
+// codeUse is how the code itself uses a key, without the links.
+type codeUse struct{ found, plural, both bool }
+
+func (w *Workspace) codeUse(key engine.Key) codeUse {
+	i := w.found.Keys.KeyIndex(key)
+	if i < 0 {
+		return codeUse{}
+	}
+	return codeUse{found: true, plural: w.found.Keys[i].IsPlural, both: w.found.Keys[i].Err != nil}
 }
 
 // fits reports whether the code itself uses key, and only with the type of its texts.
 func (r *restoredRename) fits(w *Workspace, key engine.Key) bool {
 	used := w.usages().keys[key]
-	return used != nil && used.literal && !r.conflicts(w, key)
+	return used != nil && used.literal && !used.both && !(r.singular && used.plural) && !(r.plural && !used.plural)
 }
 
-// conflicts reports whether the code uses key with another type than that of its texts.
+// conflicts reports whether the code has come to use key with another type than that of its
+// texts, or as both.
 func (r *restoredRename) conflicts(w *Workspace, key engine.Key) bool {
-	used := w.usages().keys[key]
-	return used != nil && (used.both || r.singular && used.plural || r.plural && !used.plural)
+	now := w.codeUse(key)
+	return now != r.before && now.found && (now.both || r.singular && now.plural || r.plural && !now.plural)
 }
 
 // check returns the checkRename for the repetition.

@@ -274,7 +274,7 @@ func (w *Workspace) apply(e edits) (left []LeftOut) {
 	}
 	for pair, r := range restored { // Only now the new keys have the types of the draft.
 		r.singular, r.plural = w.storedTypes(pair.new)
-		r.fitted = r.fits(w, pair.new)
+		r.fitted, r.before = r.fits(w, pair.new), w.codeUse(pair.new)
 	}
 
 	next = &state{keys: maps.Clone(w.current.keys), links: w.current.links}

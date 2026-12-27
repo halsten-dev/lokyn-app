@@ -395,3 +395,30 @@ func TestRedoOfAPluralRenameRestoredWithoutItsKey(t *testing.T) {
 	rescan(t, w)
 	must(t, w.Redo())
 }
+
+// If the types disagreed at the restore already, the user has the result on the page. Undoing
+// it is no dead end either, as long as the code stays the same.
+func TestRedoOfARenameRestoredWithAnotherType(t *testing.T) {
+	plural := fmt.Sprintf("lokyn.P(%q, 2)", corrected)
+	for name, code := range map[string]string{"plural": source(plural), "both": source(calls(corrected), plural)} {
+		t.Run(name, func(t *testing.T) {
+			root := newProject(t, files{"a.go": source(calls(corrected)), "tr/en.json": `{"` + typo + `": "T"}`})
+			w := openDraft(t, root, t.TempDir())
+			must(t, w.ConfirmRename(typo, corrected, true))
+			must(t, w.SetText(corrected, "fr", FormOne, "typed after it"))
+			write(t, root, files{"a.go": code})
+			w = crash(t, w)
+			must(t, w.RestoreDraft())
+			want := texts(t, w, corrected)
+			walk(t, w, func(bool) {})
+			requireTexts(t, w, corrected, want)
+
+			for w.Undo() {
+			}
+			other := map[string]string{"plural": source(calls(corrected), plural), "both": source(plural)}[name]
+			write(t, root, files{"a.go": other})
+			rescan(t, w)
+			requireError(t, w.Redo(), ErrRenameOutdated)
+		})
+	}
+}
