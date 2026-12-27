@@ -100,12 +100,13 @@ type linkEditor struct {
 	checks  linkChecks
 	code    *fluidui.TextView
 
-	suggestions []workspace.LinkSuggestion // As they are on screen.
-	drawn       drawnBase
-	choosing    bool         // The choices of the field are open.
-	choices     fluidui.Rect // Where they are, or were last.
-	field       fieldText
-	isInside    bool // The buttons scroll with the rest.
+	suggestions  []workspace.LinkSuggestion // As they are on screen.
+	suggestedFor string                     // The text of the expression that they were shown for.
+	drawn        drawnBase
+	choosing     bool         // The choices of the field are open.
+	choices      fluidui.Rect // Where they are, or were last.
+	field        fieldText
+	isInside     bool // The buttons scroll with the rest.
 
 	is                     *fluidui.Property[expressionMode]
 	title, state, places   *fluidui.Property[string]

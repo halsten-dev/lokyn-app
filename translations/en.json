@@ -279,6 +279,7 @@
 	"Text missing": "Text missing",
 	"Texts of the key \"%s\" that are in no file": "Texts of the key \"%s\" that are in no file",
 	"That did not work. Correct the cause and try again.": "That did not work. Correct the cause and try again.",
+	"That expression had another text. Use the earlier decision only if it fits this one.": "That expression had another text. Use the earlier decision only if it fits this one.",
 	"The app cannot read what is in it. The file is moved aside, not deleted, and edits are protected from then on.": "The app cannot read what is in it. The file is moved aside, not deleted, and edits are protected from then on.",
 	"The app does not manage %s any more. Its file %s stays as it is, if there is one. Its texts disappear from the app, and come back from the file if you add the language again.": "The app does not manage %s any more. Its file %s stays as it is, if there is one. Its texts disappear from the app, and come back from the file if you add the language again.",
 	"The app settings could not be read. Saving replaces the old file with what is here.": "The app settings could not be read. Saving replaces the old file with what is here.",

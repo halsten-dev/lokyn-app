@@ -207,10 +207,18 @@ func TestExpressionMovedRules(t *testing.T) {
 		before, after files
 		want          []string
 	}{
-		"other file, same function": {files{"a.go": plain}, files{"b.go": plain}, []string{"moved a"}},
-		"other file and function":   {files{"a.go": plain}, files{"b.go": inFunc("g", `lokyn.L(x)`)}, []string{"moved a"}},
-		"other type":                {files{"a.go": plain}, files{"a.go": inFunc("g", `lokyn.P(x, 2)`)}, nil},
-		"other expression":          {files{"a.go": plain}, files{"a.go": inFunc("g", `lokyn.L(x + "")`)}, nil},
+		"other file, same function":                {files{"a.go": plain}, files{"b.go": plain}, []string{"moved a"}},
+		"other file and function":                  {files{"a.go": plain}, files{"b.go": inFunc("g", `lokyn.L(x)`)}, []string{"moved a"}},
+		"other type":                               {files{"a.go": plain}, files{"a.go": inFunc("g", `lokyn.P(x, 2)`)}, nil},
+		"other expression, nothing else to decide": {files{"a.go": plain}, files{"a.go": inFunc("g", `lokyn.L(x + "")`)}, []string{"moved a"}},
+		"variable renamed":                         {files{"a.go": plain}, files{"a.go": inFunc("f", `lokyn.L(y)`)}, []string{"moved a"}},
+		"wrapped":                                  {files{"a.go": plain}, files{"a.go": inFunc("f", `lokyn.L(string(x))`)}, []string{"moved a"}},
+		"other expression and type":                {files{"a.go": plain}, files{"a.go": inFunc("f", `lokyn.P(y, 2)`)}, nil},
+		"other expression and file":                {files{"a.go": plain}, files{"b.go": inFunc("f", `lokyn.L(y)`)}, nil},
+		"TypeScript, other expression":             {files{"a.ts": "function f(x) { t(x) }"}, files{"a.ts": "function g(y) { t(y) }"}, []string{"moved a"}},
+		"TypeScript, other expression and file":    {files{"a.ts": "function f(x) { t(x) }"}, files{"b.ts": "function f(y) { t(y) }"}, nil},
+		"package variable, other expression": {files{"a.go": goHeader + "var v = lokyn.L(z)\n"},
+			files{"a.go": goHeader + "var v = lokyn.L(q)\n"}, []string{"moved a"}},
 		"other file, no function": {files{"a.go": goHeader + "var v = lokyn.L(z)\n"},
 			files{"b/b.go": goHeader + "var w = lokyn.L(z)\n"}, []string{"moved a"}},
 		"TypeScript, other file and function": {files{"a.ts": "function f(x) { t(x) }"},
@@ -237,6 +245,84 @@ func TestExpressionMovedRules(t *testing.T) {
 			requireSuggestions(t, d, test.want...)
 			requireInactive(t, w, "[a]")
 		})
+	}
+}
+
+// An expression with another text can be the same one after a change, or not. It is offered
+// only if the place speaks for it, and after all that have the same text.
+func TestExpressionWithAnotherText(t *testing.T) {
+	funcs := func(all ...string) string { // Pairs of a name and its statements.
+		code := goHeader
+		for i := 0; i < len(all); i += 2 {
+			code += "func " + all[i] + "(x, y, z string) {\n\t" + all[i+1] + "\n}\n"
+		}
+		return code
+	}
+	for name, test := range map[string]struct {
+		before, after string
+		want          map[string][]string // By expression. The key that it had is its name.
+	}{
+		"each in its function": {
+			funcs("f", `lokyn.L(x)`, "g", `lokyn.L(y)`), funcs("f", `lokyn.L(x + "1")`, "g", `lokyn.L(y + "1")`),
+			map[string][]string{`x + "1"`: {"moved x"}, `y + "1"`: {"moved y"}},
+		},
+		"two in the function": {
+			funcs("f", "lokyn.L(x)\n\tlokyn.L(y)"), funcs("f", `lokyn.L(z)`), map[string][]string{"z": {"moved x", "moved y"}},
+		},
+		"same text first, from another function": {
+			funcs("f", `lokyn.L(x)`, "g", `lokyn.L(y)`), funcs("f", `lokyn.L(y)`), map[string][]string{"y": {"moved y", "moved x"}},
+		},
+		"another one to decide, other function": {
+			funcs("f", `lokyn.L(x)`), funcs("g", `lokyn.L(y)`, "h", `lokyn.L(z)`), map[string][]string{"y": nil, "z": nil},
+		},
+		"another one gone, other function": {
+			funcs("f", `lokyn.L(x)`, "g", `lokyn.L(y)`), funcs("h", `lokyn.L(z)`), map[string][]string{"z": nil},
+		},
+		"another one that is linked, other function": {
+			funcs("f", `lokyn.L(x)`, "g", `lokyn.L(y)`), funcs("h", `lokyn.L(z)`, "g", `lokyn.L(y)`), map[string][]string{"z": {"moved x"}},
+		},
+		"the old one is still there": {
+			funcs("f", `lokyn.L(x)`), funcs("f", "lokyn.L(x)\n\tlokyn.L(y)"), map[string][]string{"y": nil},
+		},
+	} {
+		for _, closed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, closed: %v", name, closed), func(t *testing.T) {
+				root := newProject(t, files{"a.go": test.before})
+				decide(t, root, func(p *engine.Project, _ map[string]engine.DiscoveredVar, all engine.DiscoveredVars) {
+					for _, v := range all {
+						must(t, p.LinkVariable(v, all, engine.Keys{engine.Key(v.Expression)}))
+					}
+				})
+				w := open(t, root)
+				write(t, root, files{"a.go": test.after})
+				if closed {
+					w = open(t, root)
+				} else {
+					rescan(t, w)
+				}
+				inactive := len(w.InactiveLinks())
+				for text, want := range test.want {
+					d := expression(t, w, text)
+					if d.Status != engine.VariableUnresolved || len(d.Keys) > 0 {
+						t.Errorf("%s is %s with %q", text, d.Status, d.Keys)
+					}
+					requireSuggestions(t, d, want...)
+				}
+				if w.Dirty() || len(w.InactiveLinks()) != inactive {
+					t.Error("something was decided")
+				}
+				for text, want := range test.want {
+					d := expression(t, w, text)
+					if len(want) != 1 || len(d.Suggestions) != 1 {
+						continue
+					}
+					must(t, linkShown(w, d.Var, d.Suggestions[0].Keys))
+					if inactive--; len(w.InactiveLinks()) != inactive {
+						t.Errorf("the old list of %s is still there", text)
+					}
+				}
+			})
+		}
 	}
 }
 

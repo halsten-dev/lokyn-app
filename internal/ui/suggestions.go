@@ -26,7 +26,8 @@ func (a *App) showSuggestions(ui *fluidui.UI) {
 	if d.mode == inCode {
 		all = d.detail.Suggestions
 	}
-	if reflect.DeepEqual(all, d.suggestions) {
+	text := d.detail.Expression
+	if reflect.DeepEqual(all, d.suggestions) && (len(all) == 0 || text == d.suggestedFor) {
 		return
 	}
 	if len(d.suggestions) > 0 {
@@ -46,12 +47,15 @@ func (a *App) showSuggestions(ui *fluidui.UI) {
 		a.fail(err)
 		return
 	}
-	d.suggestions = all
+	d.suggestions, d.suggestedFor = all, text
 }
 
 func (a *App) suggestionElement(id string, s workspace.LinkSuggestion) fluidui.Element {
 	d := &a.links
 	parts := []fluidui.Element{fluidui.Text(suggestionSource(s)).ID(id + "-source").FontSize(13).Fluid()}
+	if s.Expression != d.detail.Expression {
+		parts = append(parts, fluidui.Text(lokyn.L("That expression had another text. Use the earlier decision only if it fits this one.")).ID(id+"-other").FontSize(13).Fluid())
+	}
 	keys := make([]string, len(s.Keys))
 	for i, key := range s.Keys {
 		keys[i] = "• " + oneLine(string(key))

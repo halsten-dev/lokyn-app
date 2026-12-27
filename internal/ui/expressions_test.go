@@ -426,6 +426,39 @@ func TestExpressionSuggestions(t *testing.T) {
 	}
 }
 
+// The list of an expression with another text can be the wrong one, so the user is told.
+func TestExpressionSuggestionWithAnotherText(t *testing.T) {
+	t.Parallel()
+	a, x := expressions(t, files{"a.go": calls(`lokyn.L(x)`)})
+	a.link(t, "x", "open", "closed")
+	a.rewrite(t, files{"a.go": calls(`lokyn.L(v.state)`)})
+	x.choose("v.state")
+	x.wait(func() bool { return x.exists("suggestion-0-other") })
+	if text := x.find("suggestion-0-source").Text; !strings.HasPrefix(text, "From x in f, a.go") {
+		t.Errorf("source %q", text)
+	}
+	if text := x.find("suggestion-0-other").Text; !strings.Contains(text, "another text") {
+		t.Errorf("the note is %q", text)
+	}
+	a.requireStored(t, "v.state", `unresolved []`)
+
+	// The same suggestion for an expression that has the text.
+	a.rewrite(t, files{"a.go": calls(`lokyn.L(v.state)`) + "\nfunc g(x string) { lokyn.L(x) }\n"})
+	x.choose("x")
+	x.wait(func() bool { return x.exists("suggestion-0") && !x.exists("suggestion-0-other") })
+	x.choose("v.state")
+	x.wait(func() bool { return x.exists("suggestion-0-other") })
+
+	x.press("suggestion-0-use")
+	a.requireStored(t, "v.state", `unresolved []`)
+	x.press(confirmButton)
+	x.wait(func() bool { return a.stored("v.state") == `linked ["open" "closed"]` })
+	a.requireStored(t, "x", `unresolved []`)
+	if n := len(a.current().ws.InactiveLinks()); n != 0 {
+		t.Errorf("%d old lists are left", n)
+	}
+}
+
 func TestExpressionSuggestedIgnore(t *testing.T) {
 	a, x := expressions(t, files{"a.go": calls(`lokyn.L(x)`)})
 	x.choose("x")

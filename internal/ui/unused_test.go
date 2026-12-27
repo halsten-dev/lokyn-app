@@ -131,7 +131,7 @@ func withIgnored(t *testing.T, names ...string) (*App, *harness) {
 		d, _ := ws.Expression(r.Var)
 		must(t, ws.Ignore(r.Var, d.Token))
 	}
-	x.wait(func() bool { return !x.on("remove-locked") })
+	x.waitOn("ignored-keys")
 	return a, x
 }
 

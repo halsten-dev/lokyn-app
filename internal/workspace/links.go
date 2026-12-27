@@ -16,7 +16,8 @@ const (
 	// SuggestedOldFormat is a decision stored under the text of the expression, as
 	// older versions of the CLI did. It may be for any expression with that text.
 	SuggestedOldFormat SuggestionReason = iota
-	// SuggestedMoved is a decision about a similar expression that is gone.
+	// SuggestedMoved is a decision about a similar expression that is gone. Its text can be
+	// another one, if the expression was in the same place.
 	SuggestedMoved
 )
 
@@ -247,13 +248,29 @@ func (w *Workspace) suggestions(v engine.DiscoveredVar) []LinkSuggestion {
 		score int
 	}
 	// An old-format entry has no file. It is not about an expression that is gone.
-	gone := slices.DeleteFunc(w.inactiveLinks(), func(l InactiveLink) bool {
-		return l.File == "" || l.Expression != v.Expression
-	})
+	var same, others []InactiveLink // With the same text, and with others in the same file.
+	for _, link := range w.inactiveLinks() {
+		switch {
+		case link.File == "":
+		case link.Expression == v.Expression:
+			same = append(same, link)
+		case link.File == v.File:
+			others = append(others, link)
+		}
+	}
 	var moved []scored
-	for _, link := range gone {
-		if score := w.movedScore(link, v, len(gone) == 1); score > 0 {
+	for _, link := range same {
+		if score := w.movedScore(link, v, len(same) == 1); score > 0 {
 			moved = append(moved, scored{link.suggestion(SuggestedMoved), score})
+		}
+	}
+	only := len(others) == 1 && w.isOnlyUnresolved(v) &&
+		!slices.ContainsFunc(same, func(l InactiveLink) bool { return l.File == v.File })
+	for _, link := range others {
+		if only || link.Scope != "" && link.Scope == v.Scope {
+			if score := w.movedScore(link, v, only); score > 0 {
+				moved = append(moved, scored{link.suggestion(SuggestedMoved), score - otherText})
+			}
 		}
 	}
 	slices.SortStableFunc(moved, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
@@ -268,9 +285,19 @@ func (w *Workspace) suggestions(v engine.DiscoveredVar) []LinkSuggestion {
 	return all
 }
 
-// movedScore tells how well v fits an inactive link with the same text as the place
-// that its expression moved to: 0 if it does not, and most for the same file and
-// block. only means that no other link with that text is inactive.
+// otherText is more than any movedScore, so that the same text counts more than the place.
+const otherText = 100
+
+// isOnlyUnresolved reports whether no other expression in the file of v is unresolved.
+func (w *Workspace) isOnlyUnresolved(v engine.DiscoveredVar) bool {
+	return !slices.ContainsFunc(w.found.Vars, func(other engine.DiscoveredVar) bool {
+		return other.File == v.File && other.Var != v.Var && w.usages().statuses[other.Var] == engine.VariableUnresolved
+	})
+}
+
+// movedScore tells how well v fits an inactive link as the place that its expression
+// moved to: 0 if it does not, and most for the same file and block. only means that no
+// other inactive link comes into question.
 func (w *Workspace) movedScore(link InactiveLink, v engine.DiscoveredVar, only bool) int {
 	const sameFile, sameBlock, onlyOne = 4, 2, 1
 	// One that was gone before the project was opened has no known type or blocks. If
