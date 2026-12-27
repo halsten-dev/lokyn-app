@@ -39,6 +39,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev
+      # The tests of the window's content measure text with Cairo and Pango. The app does not
+      # need them. Wails v3.2.0 looks for them in Homebrew's folder and in FLUIDUI_NATIVE_DIR.
+      - name: Install the libraries of the tests
+        if: runner.os == 'macOS'
+        run: brew install cairo pango fontconfig
+      - name: Install the libraries of the tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-pango
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'FLUIDUI_NATIVE_DIR=C:\msys64\ucrt64\bin' >> $env:GITHUB_ENV
       - run: go vet ./...
       # The tests of the window's content draw nothing and need no display. They take long
       # with the race detector: over 6 minutes on a fast computer.
