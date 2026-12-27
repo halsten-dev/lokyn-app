@@ -33,6 +33,7 @@ func TestFolderArg(t *testing.T) {
 func TestStateDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // The same on Windows.
 	config := filepath.Join(home, "config")
 	for _, c := range []struct{ system, xdg, want string }{
 		{"linux", "", filepath.Join(home, ".local/state/lokyn-app")},
