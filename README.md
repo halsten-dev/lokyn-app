@@ -18,10 +18,12 @@ Take the package for your system from the
 - **Linux:** a `.deb`, `.rpm` or `.pkg.tar.zst` package, or an AppImage, for 64-bit PCs.
   The packages need GTK 4.14 or later and WebKitGTK 6.0, which Ubuntu 24.04 and Debian 13
   have, and ask your system to install them. The app draws with OpenGL.
-- **Windows and macOS:** the app is not signed, so the system warns you about an unknown
-  publisher or refuses to open it at first. On Windows choose *More info*, then *Run
-  anyway*. On macOS try to open the app once, then allow it in *System Settings > Privacy &
-  Security*. Only do this with a file from the page above.
+- **Windows:** the app is not signed, so Windows warns you about an unknown publisher.
+  Choose *More info*, then *Run anyway*. Only do this with a file from the page above.
+- **macOS:** the `.dmg` is for Macs with Apple silicon only, not for those with an Intel
+  processor. The app is not signed, and nobody has started it on a Mac yet. macOS may refuse
+  it, possibly by calling it damaged, and we do not know whether allowing it in *System
+  Settings > Privacy & Security* is enough. If it does not open, build the app yourself.
 
 To build it yourself you need Go 1.26 or later and the Wails tool:
 
