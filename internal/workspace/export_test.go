@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -594,7 +595,7 @@ func TestOpenWithAKeyTwice(t *testing.T) {
 // No export replaces a translation file that cannot be read, since nobody can tell which
 // texts go with it.
 func TestExportOverAnUnreadableFile(t *testing.T) {
-	for name, content := range map[string]string{"key twice": twice, "half": `{"a": "A`} {
+	for name, content := range map[string]string{"key twice": twice, "form twice": `{"a": {"One": "1", "One": "2"}}`, "half": `{"a": "A`} {
 		for _, edited := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, edited: %v", name, edited), func(t *testing.T) {
 				root := newProject(t, files{"a.go": source(calls("a")), "tr/en.json": `{"a": "A"}`, "tr/fr.json": `{"a": "F"}`})
@@ -642,6 +643,73 @@ func TestExportOverAnUnreadableFile(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Two lists for an expression are both the user's. Neither is dropped without a word.
+func TestTwoListsForAnExpression(t *testing.T) {
+	const file = ".lokyn/lokynproj.json"
+	for _, edited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edited: %v", edited), func(t *testing.T) {
+			root := newProject(t, files{"a.go": source(calls("a", "b"), `lokyn.L(x)`), "tr/en.json": `{"a": "A"}`})
+			link(t, root, "x", "a")
+			w := openDraft(t, root, t.TempDir())
+			if edited {
+				must(t, w.SetText("a", "en", FormOne, "mine"))
+			}
+			whole := snapshot(t, root)[file]
+			x := expression(t, w, "x").Var
+			id := string(jsonOf(t, x))
+			two := strings.Replace(whole, id+`:["a"]`, id+`:["a"],`+id+`:["b"]`, 1)
+			if two == whole {
+				t.Fatalf("no list in %s", whole)
+			}
+			write(t, root, files{file: whole + "\n"})
+			seen, err := w.CheckExport()
+			must(t, err)
+			write(t, root, files{file: two})
+			before := snapshot(t, root)
+
+			names := func(what string, err error) {
+				t.Helper()
+				var twice *engine.DuplicateDecisionError
+				if !errors.As(err, &twice) || twice.Var != x || twice.File != filepath.Join(root, file) {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+			_, err = Open(root, Options{})
+			names("Open", err)
+			if !edited {
+				_, err = w.CheckDisk()
+				names("CheckDisk", err)
+			}
+			names("Reload", w.Reload())
+			report, err := w.CheckExport()
+			names("CheckExport", err)
+			if err := w.ExportReported(report); err == nil {
+				t.Error("exported a report of files that cannot be read")
+			}
+			requireError(t, w.ExportReported(seen), ErrChangedOnDisk)
+			requireError(t, w.Export(false), ErrChangedOnDisk)
+			names("Export", w.Export(true))
+			requireError(t, w.UpdateProject("tr", []string{"fr", "en"}), ErrChangedOnDisk)
+			requireSnapshot(t, root, before)
+			requireLink(t, w, "x", engine.VariableLinked, "a")
+			requireDirty(t, w, edited)
+
+			write(t, root, files{file: whole + "\n"})
+			report, err = w.CheckExport()
+			must(t, err)
+			must(t, w.ExportReported(report))
+			requireLink(t, open(t, root), "x", engine.VariableLinked, "a")
+		})
+	}
+}
+
+func jsonOf(t *testing.T, value any) []byte {
+	t.Helper()
+	content, err := json.Marshal(value)
+	must(t, err)
+	return content
 }
 
 func TestUpdateProjectWithAKeyTwice(t *testing.T) {

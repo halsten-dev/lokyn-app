@@ -25,6 +25,7 @@ func TestMessages(t *testing.T) {
 		engine.ErrNoProject, engine.ErrChangedOnDisk, engine.ErrExportDir, engine.ErrNoLanguage,
 		&engine.LanguageError{Language: "x"}, &engine.LanguageError{Language: "x", Twice: true},
 		&engine.DuplicateKeyError{File: "/x/fr.json", Key: "k", Lines: [2]int{2, 4}},
+		&engine.DuplicateDecisionError{File: "/x/p.json", Field: "VarsKeysLink", Var: "x", Lines: [2]int{2, 4}},
 		workspace.ErrNoDraft, workspace.ErrDraftPending, workspace.ErrDraftIncomplete, workspace.ErrLocked,
 		workspace.ErrKeyExists, workspace.ErrKeyEmpty, workspace.ErrNotUnused, workspace.ErrUnknownKey,
 		workspace.ErrUnknownExpression, workspace.ErrExpressionChanged, workspace.ErrKeyType, workspace.ErrNotInactive,
@@ -87,6 +88,31 @@ func TestMessagesKeepTheOuterMeaning(t *testing.T) {
 	} {
 		if text := message(fmt.Errorf("the draft is not saved: %w", inner)); !strings.Contains(text, "the draft is not saved") {
 			t.Errorf("%v: %q", inner, text)
+		}
+	}
+}
+
+// The user has to find both places in the file.
+func TestMessagesOfDuplicatesNameThePlaces(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		err   error
+		parts []string
+	}{
+		{&engine.DuplicateKeyError{File: "/x/fr.json", Key: "a\nb", Form: "One", Lines: [2]int{2, 4}}, []string{"/x/fr.json", `"One"`, `"` + oneLine("a\nb") + `"`, "lines 2 and 4", "try again"}},
+		{&engine.DuplicateDecisionError{File: "/x/p.json", Field: "VarsKeysLink", Var: `["a.go","f","name(x)"]`, Lines: [2]int{2, 4}},
+			[]string{"/x/p.json", "name(x), f, a.go", "VarsKeysLink", "lines 2 and 4", "try again"}},
+		{&engine.DuplicateDecisionError{File: "/x/p.json", Field: "VarsIgnored", Var: "x", Lines: [2]int{2, 4}}, []string{"expression x twice", "VarsIgnored"}},
+		{&engine.DuplicateDecisionError{File: "/x/p.json", Field: "ExportDir", Lines: [2]int{2, 4}}, []string{"/x/p.json", `"ExportDir"`, "lines 2 and 4", "try again"}},
+	} {
+		text := message(test.err)
+		for _, part := range test.parts {
+			if !strings.Contains(text, part) {
+				t.Errorf("%q does not name %s", text, part)
+			}
+		}
+		if strings.Contains(text, "\n") {
+			t.Errorf("%q has details that say it again", text)
 		}
 	}
 }

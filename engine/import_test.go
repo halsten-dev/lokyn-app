@@ -152,6 +152,55 @@ func TestImportRefusesAKeyWithTwoTexts(t *testing.T) {
 	}
 }
 
+func TestImportRefusesAFormWithTwoTexts(t *testing.T) {
+	for name, test := range map[string]struct {
+		content, form string
+		lines         [2]int
+	}{
+		"same name":         {"{\"n\":{\n\"One\":\"a\",\n\"Other\":\"c\",\n\"One\":\"b\"}}", "One", [2]int{2, 4}},
+		"other letter case": {"{\"n\":{\n\"One\":\"a\",\n\"one\":\"b\"}}", "One", [2]int{2, 3}},
+		"escaped":           {"{\"n\":{\"other\":\"a\",\n\"\\u006fther\":\"b\"}}", "other", [2]int{1, 2}},
+		"another form":      {"{\"n\":{\"few\":\"a\",\n\"Few\":\"b\"}}", "few", [2]int{1, 2}},
+		"empty text":        {"{\"n\":{\"One\":\"\",\n\"One\":\"b\"}}", "One", [2]int{1, 2}},
+		"mark and CRLF":     {"\uFEFF{\r\n\"m\":\"\",\"n\" :\r\n {\"One\":\"a\",\r\n\"One\":\"b\"} \r\n}", "One", [2]int{3, 4}},
+		// The last object looks like the first one if only the last texts count.
+		"key twice as well": {"{\"n\":{\"One\":\"b\"},\n\"n\":{\"One\":\"a\",\n\"One\":\"b\"}}", "One", [2]int{2, 3}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := importEnglish(t, []byte(test.content))
+			var twice *DuplicateKeyError
+			if !errors.As(err, &twice) {
+				t.Fatalf("err = %v", err)
+			}
+			if filepath.Base(twice.File) != "en.json" || twice.Key != "n" || twice.Form != test.form || twice.Lines != test.lines {
+				t.Errorf("err = %+v, want form %q in lines %v", twice, test.form, test.lines)
+			}
+			for _, part := range []string{"en.json", `"n"`, fmt.Sprintf("%q", test.form), fmt.Sprintf("lines %d and %d", test.lines[0], test.lines[1]), "try again"} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q does not name %s", err, part)
+				}
+			}
+		})
+	}
+}
+
+// Nothing is lost if both texts are the same. The entry can be written again.
+func TestImportAcceptsAFormTwiceWithOneText(t *testing.T) {
+	for _, forms := range []string{`"One":"a","Other":"b","One":"a"`, `"One":"a","one":"a","Other":"b"`, `"One":"a","Other":"b","few":"c","Few":"c"`} {
+		data, err := importEnglish(t, []byte(`{"n":{`+forms+`}}`))
+		if err != nil {
+			t.Errorf("%s: %v", forms, err)
+			continue
+		}
+		if got := data["n"]["en"]; got.OneValue != "a" || got.OtherValue != "b" || len(got.Extra) > 1 {
+			t.Errorf("%s: %+v", forms, got)
+		}
+		if err := checkWritable("n", data["n"]["en"]); err != nil {
+			t.Errorf("%s: %v", forms, err)
+		}
+	}
+}
+
 func TestImportEmptyOrMissingFile(t *testing.T) {
 	tests := map[string][]byte{
 		"missing":             nil,

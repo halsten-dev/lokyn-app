@@ -30,7 +30,7 @@ func isBlank(content []byte) bool { return len(bytes.Trim(withoutMark(content), 
 
 // parseTranslations reads the content of a translation file. It accepts what the
 // Lokyn library accepts, except the values that the library would read as no text at
-// all, and a key with two different texts, of which it takes the last one. A blank file
+// all, and a key or plural form with two different texts, of which it takes one. A blank file
 // holds no translations.
 func parseTranslations(file string, lang Lang, content []byte) (map[Key]Translation, error) {
 	if isBlank(content) {
@@ -91,17 +91,17 @@ func newTranslation(key Key, lang Lang, value any) (Translation, error) {
 }
 
 func (t *Translation) setForms(forms map[string]any) error {
-	written := make(map[string]string, len(forms))
+	written := make(map[string]bool, len(forms))
 
 	for _, name := range slices.Sorted(maps.Keys(forms)) {
 		form := strings.ToLower(name)
 		if !slices.Contains(pluralForms, form) {
 			return fmt.Errorf("%q is not a plural form (%s)", name, strings.Join(pluralForms, ", "))
 		}
-		if other, ok := written[form]; ok {
-			return fmt.Errorf("plural forms %q and %q are the same form", other, name)
+		if written[form] {
+			continue // With the same text: checkDuplicates refuses another one.
 		}
-		written[form] = name
+		written[form] = true
 
 		text, ok := forms[name].(string)
 		if !ok {

@@ -123,6 +123,13 @@ func reason(err error) string {
 	return message(err)
 }
 
+// expressionPlace gives the parts of an ID that help to find it in the project file.
+func expressionPlace(v engine.Var) string {
+	file, scope, expression := engine.ParseVar(v)
+	parts := slices.DeleteFunc([]string{oneLine(expression), scope, file}, func(part string) bool { return part == "" })
+	return strings.Join(parts, ", ")
+}
+
 func noKey() string { return lokyn.L("There is no DeepL key. Enter one in the settings.") }
 
 // message tells the user what happened and what to do next. Every error that is shown
@@ -149,9 +156,23 @@ func message(err error) string {
 		return about(fmt.Sprintf(text, language.Language), language)
 	}
 	var twice *engine.DuplicateKeyError
+	if errors.As(err, &twice) && twice.Form != "" {
+		return about(fmt.Sprintf(lokyn.L(`%s has the key "%s" with the form "%s" twice, with different texts, in lines %s and %s. Remove one of the two from the file and try again.`),
+			twice.File, oneLine(string(twice.Key)), twice.Form, strconv.Itoa(twice.Lines[0]), strconv.Itoa(twice.Lines[1])), twice)
+	}
 	if errors.As(err, &twice) {
 		return about(fmt.Sprintf(lokyn.L(`%s has the key "%s" twice with different texts, in lines %s and %s. Remove one of the two from the file and try again.`),
 			twice.File, oneLine(string(twice.Key)), strconv.Itoa(twice.Lines[0]), strconv.Itoa(twice.Lines[1])), twice)
+	}
+	var decisions *engine.DuplicateDecisionError
+	if errors.As(err, &decisions) {
+		first, second := strconv.Itoa(decisions.Lines[0]), strconv.Itoa(decisions.Lines[1])
+		if decisions.Var == "" {
+			return about(fmt.Sprintf(lokyn.L(`%s has the field "%s" twice with different values, in lines %s and %s. Remove the wrong one from the file and try again.`),
+				decisions.File, decisions.Field, first, second), decisions)
+		}
+		return about(fmt.Sprintf(lokyn.L(`%s has the expression %s twice in "%s", with different values, in lines %s and %s. Remove the wrong one from the file and try again.`),
+			decisions.File, expressionPlace(decisions.Var), decisions.Field, first, second), decisions)
 	}
 	var folder *notFolderError
 	if errors.As(err, &folder) {

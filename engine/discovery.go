@@ -24,6 +24,9 @@ func discoverProject(project *Project, directory string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("project file %s: %w", projectFile, err)
 	}
+	if err := checkDecisions(projectFile, content); err != nil {
+		return nil, err
+	}
 
 	return content, nil
 }

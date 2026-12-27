@@ -324,6 +324,27 @@ func TestExportWarnsAboutLeftOutEdits(t *testing.T) {
 
 const keyTwice = "{\n\t\"a\": \"first\",\n\t\"b\": \"B\",\n\t\"a\": \"second\"\n}\n"
 
+// The same goes for two lists of keys for one expression.
+func TestExportOverTwoLists(t *testing.T) {
+	t.Parallel()
+	const file = ".lokyn/lokynproj.json"
+	const two = `{"LocationPath": ".", "ExportDir": "tr", "ManagedLanguages": ["en", "fr"], "VarsKeysLink": {"x": ["a"],` + "\n" + `"x": ["b"]}}`
+	a, x := edited(t, twoKeys)
+	write(t, a.current().root, files{file: two})
+	x.waitOn("outside")
+	x.click(exportButton)
+	x.wait(func() bool { return strings.Contains(a.problem.Get(), "lines 1 and 2") && !a.exporting.busy.Get() })
+	if text := x.find("problem-text").Text; !x.on("problem") || !strings.Contains(text, "lokynproj.json") || x.on("export-confirm") {
+		t.Errorf("the message is %q", text)
+	}
+	if got := a.disk(t, file); got != two {
+		t.Errorf("the project file holds %q", got)
+	}
+	if a.text("a", "fr") != "mine" || !a.current().ws.Dirty() {
+		t.Error("the edit is gone")
+	}
+}
+
 // Such a file comes from a merge while the project is open. The app names it, and no way
 // leads to replacing it, whatever is on screen.
 func TestExportOverAKeyTwice(t *testing.T) {

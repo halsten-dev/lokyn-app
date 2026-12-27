@@ -57,6 +57,14 @@ func TestOpenBadPath(t *testing.T) {
 	write(t, twice, files{"tr/fr.json": keyTwice})
 	a.OpenProject(twice)
 	x.waitText(filepath.Join(twice, "tr", "fr.json") + ` has the key "a" twice with different texts, in lines 2 and 4.`)
+	write(t, twice, files{"tr/fr.json": `{"a": {"One": "1",` + "\n" + `"one": "2"}}`})
+	a.OpenProject(twice)
+	x.waitText(filepath.Join(twice, "tr", "fr.json") + ` has the key "a" with the form "One" twice, with different texts, in lines 1 and 2.`)
+
+	const projectFile = ".lokyn/lokynproj.json"
+	write(t, twice, files{"tr/fr.json": `{}`, projectFile: `{"ExportDir": "tr", "ManagedLanguages": ["en"], "VarsKeysLink": {"x": ["a"],` + "\n" + `"x": ["b"]}}`})
+	a.OpenProject(twice)
+	x.waitText(filepath.Join(twice, projectFile) + ` has the expression x twice in "VarsKeysLink", with different values, in lines 1 and 2.`)
 	if a.current() != nil {
 		t.Error("the project is open")
 	}

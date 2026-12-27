@@ -57,8 +57,8 @@ func (r ExportReport) sameAs(other ExportReport) bool {
 }
 
 // CheckExport tells what an export would do now. It writes nothing. If the files
-// cannot be read, or if one that changed outside is not a valid translation file, the rest
-// of the report is still complete, but cannot be exported.
+// cannot be read, or if one that changed outside is not a valid translation file or has two
+// decisions about an expression, the rest of the report is still complete, but cannot be exported.
 func (w *Workspace) CheckExport() (ExportReport, error) {
 	changed, disk, err := w.changedOnDisk()
 
@@ -98,8 +98,8 @@ func (w *Workspace) report() ExportReport {
 }
 
 // changedOnDisk compares the project's files with what was loaded or written. It also
-// returns what they hold now. It fails if one that changed cannot be read as a translation
-// file, so that no export replaces it.
+// returns what they hold now. If one has changed, it fails if they are not readable, so that
+// no export replaces them.
 func (w *Workspace) changedOnDisk() ([]string, engine.Stamps, error) {
 	w.filing.Lock()
 	defer w.filing.Unlock()
@@ -117,20 +117,33 @@ func (w *Workspace) changedOnDisk() ([]string, engine.Stamps, error) {
 	changed := engine.ChangedFiles(stamps, now, paths)
 	if len(changed) > 0 {
 		// Nobody can agree to replace a file without knowing which texts go with it.
-		files, err := engine.LoadTranslations(&project)
+		files, err := readable(&project)
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, path := range paths[1:] { // They can have changed again. What counts is what was read.
-			delete(now, path)
-		}
-		maps.Copy(now, files.Stamps)
+		now = files // They can have changed again. What counts is what was read.
 		changed = engine.ChangedFiles(stamps, now, paths)
 	}
 	for i, path := range changed {
 		changed[i] = w.relative(path)
 	}
 	return changed, now, nil
+}
+
+// readable stamps the project's files, but fails if one has something that an export would
+// drop without anybody knowing: a translation file that cannot be read, or two decisions
+// about one expression in the project file.
+func readable(project *engine.Project) (engine.Stamps, error) {
+	stamps, err := engine.CheckProjectFile(project)
+	if err != nil {
+		return nil, err
+	}
+	files, err := engine.LoadTranslations(project)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(stamps, files.Stamps)
+	return stamps, nil
 }
 
 func (w *Workspace) relative(path string) string {
@@ -157,7 +170,8 @@ func (w *Workspace) file(operation func() (bool, error)) error {
 // Export writes the translations and the link decisions into the project, all files
 // or none. If files were added, removed or changed since they were loaded, nothing is
 // written and the error is ErrChangedOnDisk, unless overwrite is true. Even then no
-// translation file is replaced that cannot be read. It is refused
+// translation file is replaced that cannot be read, nor a project file with two decisions
+// about an expression. It is refused
 // with ErrTranslating while a translation runs. Edits made meanwhile are kept, but not
 // exported. Undo and redo stay available.
 func (w *Workspace) Export(overwrite bool) error {
@@ -196,7 +210,7 @@ func (w *Workspace) export(allowed func() (engine.Stamps, error)) error {
 		project := w.projectWithLinks()
 		w.mu.Unlock()
 		if err == nil && expected == nil {
-			_, err = engine.LoadTranslations(&project)
+			_, err = readable(&project)
 		}
 		if err != nil {
 			return false, err
