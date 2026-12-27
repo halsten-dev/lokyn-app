@@ -14,6 +14,10 @@ import (
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
+// patience is how long a test waits for something before it fails. It is long, since a busy
+// machine under the race detector can need more than 10 s for what takes one otherwise.
+const patience = time.Minute
+
 // harness is a UI laid out as a window would lay it out, with no window.
 type harness struct {
 	t   *testing.T
@@ -110,7 +114,7 @@ func (x *harness) key(k fluidui.Key, mods fluidui.Modifiers) {
 // come with the last frame, so it settles once more: a decision about it counts then.
 func (x *harness) wait(ok func() bool) {
 	x.t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(patience); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		x.settle()
 		if ok() {
 			x.settle()
@@ -133,7 +137,7 @@ func (x *harness) sees(text string) bool {
 
 func (x *harness) waitText(text string) {
 	x.t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(patience); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		x.settle()
 		if x.sees(text) {
 			x.settle() // As in wait.

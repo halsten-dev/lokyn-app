@@ -59,7 +59,7 @@ func (x *harness) list() []string {
 
 func (x *harness) waitList(want ...string) {
 	x.t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
+	for end := time.Now().Add(patience); time.Now().Before(end); {
 		x.settle()
 		if slices.Equal(x.list(), want) {
 			return
@@ -101,7 +101,7 @@ func (a *App) linked() []string {
 
 func (x *harness) waitLinked(a *App, want ...string) {
 	x.t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
+	for end := time.Now().Add(patience); time.Now().Before(end); {
 		x.settle()
 		if slices.Equal(a.linked(), want) {
 			return

@@ -252,7 +252,10 @@ func TestUnusedLastIgnoredLeavesDuringTheQuestion(t *testing.T) {
 		t.Error("the reason is not told")
 	}
 	a.rewrite(t, files{"a.go": calls(`lokyn.L("used")`, `lokyn.L("old b")`)})
-	for a.view.Get().Counts.Ignored != 0 || len(a.unused.ticked.Get().keys) != 1 {
+	for end := time.Now().Add(patience); a.view.Get().Counts.Ignored != 0 || len(a.unused.ticked.Get().keys) != 1; {
+		if time.Now().After(end) {
+			t.Fatal("the change is not shown")
+		}
 		x.frame() // Not wait, in which seconds pass for the app.
 		x.pause()
 	}

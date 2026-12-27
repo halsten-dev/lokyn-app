@@ -105,7 +105,7 @@ func TestNewerOpenWins(t *testing.T) {
 	close(gate)
 	select {
 	case <-closed:
-	case <-time.After(10 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the older project was not closed")
 	}
 	x.settle()
