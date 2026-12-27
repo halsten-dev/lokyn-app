@@ -29,7 +29,7 @@ func TestMessages(t *testing.T) {
 		workspace.ErrKeyExists, workspace.ErrKeyEmpty, workspace.ErrNotUnused, workspace.ErrUnknownKey,
 		workspace.ErrUnknownExpression, workspace.ErrExpressionChanged, workspace.ErrKeyType, workspace.ErrNotInactive,
 		workspace.ErrRenameOutdated, workspace.ErrTextsLost, workspace.ErrUnexported, workspace.ErrNothingToRedo, workspace.ErrNoTranslator,
-		workspace.ErrTranslating, workspace.ErrDraftOutdated, workspace.ErrNoLanguage, &workspace.DraftLanguagesError{Languages: []engine.Lang{"fr"}},
+		workspace.ErrTranslating, workspace.ErrDraftOutdated, workspace.ErrNoLanguage, workspace.ErrClosed, &workspace.DraftLanguagesError{Languages: []engine.Lang{"fr"}},
 		deepl.ErrNoKey, deepl.ErrKeyRefused, deepl.ErrQuota, deepl.ErrBusy, deepl.ErrLanguages, deepl.ErrText, deepl.ErrPlaceholder,
 		&fs.PathError{Op: "open", Path: "/x", Err: os.ErrNotExist}, &fs.PathError{Op: "open", Path: "/x", Err: os.ErrPermission},
 		&notFolderError{"/x"},

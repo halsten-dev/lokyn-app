@@ -331,6 +331,7 @@
 	"The project now links %s to these keys: %s.": "The project now links %s to these keys: %s.",
 	"The project settings are saved.": "The project settings are saved.",
 	"The project settings were changed outside the app, so nothing was saved. Look at them and change them again.": "The project settings were changed outside the app, so nothing was saved. Look at them and change them again.",
+	"The project was closed before this change, so nothing was changed. Open it again and repeat the change.": "The project was closed before this change, so nothing was changed. Open it again and repeat the change.",
 	"The project's files have changed since. Your edits would be applied over the current files.": "The project's files have changed since. Your edits would be applied over the current files.",
 	"The project's files have changed, so nothing was restored. Look at the question again.": "The project's files have changed, so nothing was restored. Look at the question again.",
 	"The project's files were changed outside the app. Reload them, or overwrite them with what the app has.": "The project's files were changed outside the app. Reload them, or overwrite them with what the app has.",

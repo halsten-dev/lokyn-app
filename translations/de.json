@@ -331,6 +331,7 @@
 	"The project now links %s to these keys: %s.": "Das Projekt verknüpft %s jetzt mit diesen Schlüsseln: %s.",
 	"The project settings are saved.": "Die Projekteinstellungen sind gespeichert.",
 	"The project settings were changed outside the app, so nothing was saved. Look at them and change them again.": "Die Projekteinstellungen wurden außerhalb der App geändert, daher wurde nichts gespeichert. Sehen Sie sie an und ändern Sie sie noch einmal.",
+	"The project was closed before this change, so nothing was changed. Open it again and repeat the change.": "Das Projekt wurde vor dieser Änderung geschlossen, daher wurde nichts geändert. Öffnen Sie es erneut und wiederholen Sie die Änderung.",
 	"The project's files have changed since. Your edits would be applied over the current files.": "Die Dateien des Projekts haben sich seitdem geändert. Ihre Änderungen würden über den jetzigen Dateien angewendet.",
 	"The project's files have changed, so nothing was restored. Look at the question again.": "Die Dateien des Projekts wurden geändert, daher wurde nichts wiederhergestellt. Sehen Sie sich die Frage noch einmal an.",
 	"The project's files were changed outside the app. Reload them, or overwrite them with what the app has.": "Die Dateien des Projekts wurden außerhalb der App geändert. Laden Sie sie neu oder überschreiben Sie sie mit dem Stand der App.",

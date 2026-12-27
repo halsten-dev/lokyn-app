@@ -506,3 +506,36 @@ func TestConcurrentUse(t *testing.T) {
 		t.Errorf("%d rows, counts %+v", len(rows), counts)
 	}
 }
+
+// A late edit would be in no file and in no draft, so it must not look as if it had worked.
+func TestEditsAfterClosing(t *testing.T) {
+	for name, end := range map[string]func(*Workspace) error{
+		"closed":    (*Workspace).Close,
+		"abandoned": func(w *Workspace) error { w.Abandon(); return nil },
+		"discarded": func(w *Workspace) error { return w.CloseDiscarding(w.Unexported(), false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newProject(t, files{"a.go": source(calls("a"), `lokyn.L(x)`), "tr/en.json": `{"a": "A", "old": "O"}`})
+			w := openDraft(t, root, t.TempDir())
+			must(t, w.SetText("a", "en", FormOne, "1"))
+			must(t, w.SetText("a", "fr", FormOne, "2"))
+			w.Undo()
+			x := expression(t, w, "x")
+			must(t, end(w))
+			for what, err := range map[string]error{
+				"SetText": w.SetText("a", "en", FormOne, "late"), "UseKeyAsText": w.UseKeyAsText("a"), "CreateKey": w.CreateKey("late", false),
+				"SetPlural": w.SetPlural("a", true), "RemoveUnused": w.RemoveUnused([]engine.Key{"old"}), "Redo": w.Redo(),
+				"Link": w.Link(x.Var, x.Token, engine.Keys{"a"}), "Ignore": w.Ignore(x.Var, x.Token),
+			} {
+				if !errors.Is(err, ErrClosed) {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+			if w.Undo() {
+				t.Error("undone")
+			}
+			requireTexts(t, w, "a", "en=1 fr=")
+			must(t, w.Close()) // Again.
+		})
+	}
+}

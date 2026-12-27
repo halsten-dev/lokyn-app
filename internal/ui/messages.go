@@ -78,6 +78,9 @@ var known = []struct {
 	{workspace.ErrRenameOutdated, func() string {
 		return lokyn.L("The code or the texts have changed, so nothing was renamed. Look at the suggestions again.")
 	}},
+	{workspace.ErrClosed, func() string {
+		return lokyn.L("The project was closed before this change, so nothing was changed. Open it again and repeat the change.")
+	}},
 	{workspace.ErrUnexported, func() string { return lokyn.L("There are edits that are not exported. Export or undo them first.") }},
 	{workspace.ErrEditsChanged, func() string {
 		return lokyn.L("There are other edits by now, so nothing was dropped. Look at them and choose again.")

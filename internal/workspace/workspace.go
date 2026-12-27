@@ -118,6 +118,9 @@ func Create(dir, exportDir string, langs []string, o Options) (*Workspace, error
 // ErrNoLanguage refuses what needs a main language, in a project without any.
 var ErrNoLanguage = errors.New("the project has no language; add one in the project settings")
 
+// ErrClosed refuses edits of a workspace that is closed. Nothing would keep them.
+var ErrClosed = errors.New("the project is closed")
+
 func load(files engine.ProjectFiles, o Options) (*Workspace, error) {
 	scanner := engine.NewScanner(files.Project.LocationPath)
 	w := &Workspace{
@@ -227,11 +230,14 @@ func (w *Workspace) notify() {
 }
 
 // change runs an operation that reports whether it changed something, and then
-// tells the listeners.
+// tells the listeners. After Close it does nothing and returns ErrClosed.
 func (w *Workspace) change(operation func() (bool, error)) error {
 	changed, err := func() (bool, error) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
+		if w.draft.closed {
+			return false, ErrClosed
+		}
 		changed, err := operation()
 		w.scheduleDraft()
 		return changed, err
