@@ -57,7 +57,7 @@ func TestCreateProject(t *testing.T) {
 	}
 
 	x.click("export")
-	x.key(fluidui.KeyA, fluidui.Modifiers{Control: true})
+	x.key(fluidui.KeyA, ctrl)
 	x.typeText("tr")
 	x.click("languages::chip:1")
 	x.click("languages::input")

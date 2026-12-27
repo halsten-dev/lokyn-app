@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,9 +20,11 @@ import (
 	"github.com/halsten-dev/lokyn-app/internal/workspace"
 )
 
+// ctrl is Command on macOS, as in the app.
 var (
-	ctrl      = fluidui.Modifiers{Control: true}
-	ctrlShift = fluidui.Modifiers{Control: true, Shift: true}
+	mac       = runtime.GOOS == "darwin"
+	ctrl      = fluidui.Modifiers{Control: !mac, Meta: mac}
+	ctrlShift = fluidui.Modifiers{Control: !mac, Meta: mac, Shift: true}
 	plain     = fluidui.Modifiers{}
 )
 
