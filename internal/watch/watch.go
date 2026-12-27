@@ -42,11 +42,20 @@ const quiet = 400 * time.Millisecond
 // so it must not be called from on, nor while something that on waits for is held, or
 // it never returns. It can be called several times.
 func Start(root string, extra []string, on func(Kind)) (stop func(), err error) {
-	return startWith(root, extra, on, (*fsnotify.Watcher).Add)
+	return startWith(root, extra, on, folders.Add)
+}
+
+// folders watches folders, and not what is in the folders below them. It may tell more
+// than that. Where the system can, it does not keep them open.
+type folders interface {
+	Add(folder string) error
+	Remove(folder string) error
+	// Close closes the channel of events. It must not run while another call does.
+	Close() error
 }
 
 // startWith lets tests refuse to watch a folder.
-func startWith(root string, extra []string, on func(Kind), add func(*fsnotify.Watcher, string) error) (stop func(), err error) {
+func startWith(root string, extra []string, on func(Kind), add func(folders, string) error) (stop func(), err error) {
 	failed := func(err error) (func(), error) {
 		return nil, fmt.Errorf("watching %s: %w; changes are only noticed when you rescan", root, err)
 	}
@@ -59,12 +68,12 @@ func startWith(root string, extra []string, on func(Kind), add func(*fsnotify.Wa
 	if err != nil {
 		return failed(err)
 	}
-	files, err := fsnotify.NewWatcher()
+	files, events, problems, err := newFolders(real)
 	if err != nil {
 		return failed(err)
 	}
 	w := &watcher{
-		files: files, root: real, on: on, addTo: add,
+		files: files, told: events, problems: problems, root: real, on: on, addTo: add,
 		watched: make(map[string]bool), due: make(map[Kind]bool),
 		events: make(chan fsnotify.Event), done: make(chan struct{}),
 	}
@@ -96,13 +105,15 @@ func startWith(root string, extra []string, on func(Kind), add func(*fsnotify.Wa
 }
 
 type watcher struct {
-	files *fsnotify.Watcher
-	root  string
-	extra []string
-	on    func(Kind)
-	addTo func(*fsnotify.Watcher, string) error
+	files    folders
+	told     <-chan fsnotify.Event // By files.
+	problems <-chan error          // Of files.
+	root     string
+	extra    []string
+	on       func(Kind)
+	addTo    func(folders, string) error
 
-	events   chan fsnotify.Event // From files, through queue.
+	events   chan fsnotify.Event // Those told, through queue.
 	done     chan struct{}
 	once     sync.Once      // Closes done.
 	closing  sync.Once      // Closes files.
@@ -138,12 +149,12 @@ func (w *watcher) queue() {
 			out, next = w.events, waiting[0]
 		}
 		select {
-		case event, ok := <-w.files.Events:
+		case event, ok := <-w.told:
 			if !ok {
 				return
 			}
 			waiting = append(waiting, event)
-		case err := <-w.files.Errors:
+		case err := <-w.problems:
 			// The others are about single folders that are gone by now.
 			if errors.Is(err, fsnotify.ErrEventOverflow) {
 				waiting = append(waiting, overflow)
