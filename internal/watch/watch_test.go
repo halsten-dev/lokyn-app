@@ -264,3 +264,63 @@ func TestFolderThatCannotBeWatched(t *testing.T) {
 		t.Errorf("error = %v", err)
 	}
 }
+
+// On Windows, adding a folder never returns if the watcher is closed meanwhile.
+func TestStopWhileAddingAFolder(t *testing.T) {
+	root := t.TempDir()
+	var slow atomic.Bool
+	adding, proceed, added := make(chan bool), make(chan bool), make(chan error, 1)
+	stop, err := startWith(root, nil, func(Kind) {}, func(files *fsnotify.Watcher, folder string) error {
+		if !slow.CompareAndSwap(true, false) {
+			return files.Add(folder)
+		}
+		adding <- true
+		<-proceed
+		err := files.Add(folder)
+		added <- err
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow.Store(true)
+	w := &watching{t: t, root: root}
+	w.mkdir("a")
+	<-adding
+	stopped := make(chan bool)
+	go func() { stop(); close(stopped) }()
+	time.Sleep(50 * time.Millisecond) // Enough for stop to close the watcher, if it does not wait.
+	close(proceed)
+	if err := <-added; err != nil {
+		t.Errorf("closed while a folder was added: %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("does not stop")
+	}
+}
+
+// Some systems have other errors for a folder that goes while it is added.
+func TestFolderGoneWhileAdding(t *testing.T) {
+	root := t.TempDir()
+	kinds := make(chan Kind, 100)
+	stop, err := startWith(root, nil, func(k Kind) { kinds <- k }, func(files *fsnotify.Watcher, folder string) error {
+		if filepath.Base(folder) != "a" {
+			return files.Add(folder)
+		}
+		if err := os.Remove(folder); err != nil {
+			t.Error(err)
+		}
+		return syscall.EBADF
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	w := &watching{t: t, root: root, kinds: kinds}
+	w.mkdir("a")
+	time.Sleep(2 * quiet)
+	w.write("x.go")
+	w.expect(Sources) // Not Incomplete.
+}

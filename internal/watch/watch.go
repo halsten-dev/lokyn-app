@@ -79,7 +79,7 @@ func startWith(root string, extra []string, on func(Kind), add func(*fsnotify.Wa
 		w.extra = append(w.extra, filepath.Clean(folder))
 	}
 	// Runs first: on some systems, adding a folder waits until events are taken.
-	w.running.Go(w.queue)
+	w.queueing.Go(w.queue)
 	err = w.addAll()
 	if err == nil && !w.watched[real] {
 		err = errors.New("the folder cannot be read")
@@ -102,10 +102,12 @@ type watcher struct {
 	on    func(Kind)
 	addTo func(*fsnotify.Watcher, string) error
 
-	events  chan fsnotify.Event // From files, through queue.
-	done    chan struct{}
-	once    sync.Once
-	running sync.WaitGroup
+	events   chan fsnotify.Event // From files, through queue.
+	done     chan struct{}
+	once     sync.Once      // Closes done.
+	closing  sync.Once      // Closes files.
+	running  sync.WaitGroup // run
+	queueing sync.WaitGroup // queue, which ends when files is closed.
 
 	// These belong to run.
 	watched map[string]bool // Folders. What is in them is watched, but not below.
@@ -114,11 +116,12 @@ type watcher struct {
 }
 
 func (w *watcher) stop() {
-	w.once.Do(func() {
-		close(w.done)
-		w.files.Close()
-	})
+	w.once.Do(func() { close(w.done) })
+	// On Windows, adding or removing a folder never returns if files is closed meanwhile.
+	// So run ends first, and queue takes events until then.
 	w.running.Wait()
+	w.closing.Do(func() { w.files.Close() })
+	w.queueing.Wait()
 }
 
 // overflow stands for events that were lost.
@@ -147,8 +150,6 @@ func (w *watcher) queue() {
 			}
 		case out <- next:
 			waiting = waiting[1:]
-		case <-w.done:
-			return
 		}
 	}
 }
@@ -254,7 +255,18 @@ func (w *watcher) add(folder string) error {
 	if w.watched[folder] {
 		return nil
 	}
+	select {
+	case <-w.done: // stop waits, and there can be many folders.
+		return fsnotify.ErrClosed
+	default:
+	}
 	err := w.addTo(w.files, folder)
+	if err != nil {
+		// Some systems have other errors for a folder that goes meanwhile.
+		if _, gone := os.Lstat(folder); errors.Is(gone, fs.ErrNotExist) {
+			return nil
+		}
+	}
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return nil
 	}
