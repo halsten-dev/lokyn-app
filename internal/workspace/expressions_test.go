@@ -411,6 +411,31 @@ func TestExpressionMovedWhileClosedWithOldFormat(t *testing.T) {
 	requireSuggestions(t, expression(t, open(t, root), "x"), "moved a", "old format old")
 }
 
+// Its text is the same, though. So it comes before those with another text, and after those
+// that moved with this one.
+func TestExpressionWithAnotherTextAndOldFormat(t *testing.T) {
+	for name, test := range map[string]struct {
+		before string
+		want   []string
+	}{
+		"other text":      {source(`lokyn.L(x)`), []string{"old format old", "moved x"}},
+		"both":            {goHeader + "func f(x, y string) {\n\tlokyn.L(x)\n}\nfunc g(y string) {\n\tlokyn.L(y)\n}\n", []string{"moved y", "old format old", "moved x"}},
+		"no other at all": {source(calls("a")), []string{"old format old"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newProject(t, files{"a.go": test.before})
+			decide(t, root, func(p *engine.Project, _ map[string]engine.DiscoveredVar, all engine.DiscoveredVars) {
+				for _, v := range all {
+					must(t, p.LinkVariable(v, all, engine.Keys{engine.Key(v.Expression)}))
+				}
+			})
+			store(t, root, map[engine.Var]engine.Keys{"y": {"old"}})
+			write(t, root, files{"a.go": source(`lokyn.L(y)`)})
+			requireSuggestions(t, expression(t, open(t, root), "y"), test.want...)
+		})
+	}
+}
+
 // The type is not known, so only the keys tell that it changed.
 func TestExpressionTypeChangedWhileClosed(t *testing.T) {
 	root := newProject(t, files{"a.go": source(`lokyn.P(x, 2)`), "tr/en.json": `{"p": {"One": "1", "Other": "2"}}`})

@@ -269,24 +269,26 @@ func (w *Workspace) suggestions(v engine.DiscoveredVar) []LinkSuggestion {
 	for _, link := range others {
 		if only || link.Scope != "" && link.Scope == v.Scope {
 			if score := w.movedScore(link, v, only); score > 0 {
-				moved = append(moved, scored{link.suggestion(SuggestedMoved), score - otherText})
+				moved = append(moved, scored{link.suggestion(SuggestedMoved), score})
 			}
 		}
 	}
 	slices.SortStableFunc(moved, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
-	var all []LinkSuggestion
+	var all, otherTexts []LinkSuggestion
 	for _, m := range moved {
-		all = append(all, m.LinkSuggestion)
+		if m.Expression == v.Expression {
+			all = append(all, m.LinkSuggestion)
+		} else {
+			otherTexts = append(otherTexts, m.LinkSuggestion)
+		}
 	}
-	// Offered after an incomplete scan too: it does not depend on what is gone.
+	// Offered after an incomplete scan too: it does not depend on what is gone. It is about
+	// the same text, which counts more than the place.
 	if link, ok := w.storedLinks(w.current.links)[engine.Var(v.Expression)]; ok {
 		all = append(all, link.suggestion(SuggestedOldFormat))
 	}
-	return all
+	return append(all, otherTexts...)
 }
-
-// otherText is more than any movedScore, so that the same text counts more than the place.
-const otherText = 100
 
 // isOnlyUnresolved reports whether no other expression in the file of v is unresolved.
 func (w *Workspace) isOnlyUnresolved(v engine.DiscoveredVar) bool {
