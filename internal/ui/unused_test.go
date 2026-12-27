@@ -113,7 +113,132 @@ func TestUnusedLockedByExpressions(t *testing.T) {
 	x.filter("Unused")
 	x.wait(func() bool { return !x.find(removeButton).Disabled && !x.on("remove-locked") })
 	x.click(removeButton)
+	x.waitOn("remove-confirm")
+	x.click("remove-confirm")
 	a.requireKeys(t, "k", "old b", "old c", "used")
+}
+
+// withIgnored has unused keys, and expressions that are ignored.
+func withIgnored(t *testing.T, names ...string) (*App, *harness) {
+	t.Helper()
+	statements := []string{`lokyn.L("used")`}
+	for _, name := range names {
+		statements = append(statements, "lokyn.L("+name+")")
+	}
+	a, x := unused(t, files{"a.go": calls(statements...), "tr/en.json": threeUnused["tr/en.json"]})
+	ws := a.current().ws
+	for _, r := range ws.Expressions("") {
+		d, _ := ws.Expression(r.Var)
+		must(t, ws.Ignore(r.Var, d.Token))
+	}
+	x.wait(func() bool { return !x.on("remove-locked") })
+	return a, x
+}
+
+func TestUnusedNamesIgnoredExpressions(t *testing.T) {
+	t.Parallel()
+	a, x := withIgnored(t, "x")
+	if text := x.find("ignored-keys-text").Text; !x.on("ignored-keys") || !strings.HasPrefix(text, "1 expression") || !strings.Contains(text, "ignored") {
+		t.Errorf("the line is %q", text)
+	}
+	a.rewrite(t, files{"a.go": calls(`lokyn.L("used")`, `lokyn.L(x)`, `lokyn.L(y)`)})
+	x.waitOn("remove-locked")
+	if x.on("ignored-keys") {
+		t.Error("two reasons at once")
+	}
+	for _, r := range a.current().ws.Expressions("y") {
+		d, _ := a.current().ws.Expression(r.Var)
+		must(t, a.current().ws.Ignore(r.Var, d.Token))
+	}
+	x.wait(func() bool {
+		return strings.HasPrefix(x.find("ignored-keys-text").Text, "2 expressions are ignored. They may use keys listed here")
+	})
+	x.click("ignored-expressions")
+	x.wait(func() bool { return x.on("expression-title") && x.find("expression-title").Text == "x" })
+	if a.filter.Get() != filterExpressions || x.on("ignored-keys") || x.on("info") {
+		t.Errorf("the filter is %q, and the page says %q", a.filter.Get(), a.info.Get())
+	}
+
+	x.filter("Unused") // Without any unused key there is nothing to say.
+	x.waitOn("ignored-keys")
+	a.rewrite(t, files{"a.go": calls(`lokyn.L(x)`, `lokyn.L("used")`, `lokyn.L("old a")`, `lokyn.L("old b")`, `lokyn.L("old c")`)})
+	x.wait(func() bool { return !x.on("ignored-keys") })
+}
+
+// Only with ignored expressions there is something that the user may not know.
+func TestUnusedAsksBeforeRemoval(t *testing.T) {
+	t.Parallel()
+	a, x := withIgnored(t, "x", "y")
+	all := []string{"old a", "old b", "old c", "used"}
+	x.tick("old a", "old b")
+	x.click(removeButton)
+	x.waitOn("remove-confirm")
+	a.requireKeys(t, all...)
+	if x.ui.Focused() != "remove-cancel" {
+		t.Errorf("the focus is on %q", x.ui.Focused())
+	}
+	if text := x.find("remove-about").Text; !strings.HasPrefix(text, "2 expressions are ignored. They may use these keys") || !x.sees("Remove 2 keys?") {
+		t.Errorf("the question is %q", text)
+	}
+	x.click("remove-cancel")
+	x.pass(700 * ms)
+	if a.requireKeys(t, all...); x.on("remove-confirm") {
+		t.Error("the question stays")
+	}
+
+	x.press1(removeButton)
+	for !x.on("remove-confirm") {
+		x.frame()
+	}
+	x.pass(200 * ms)
+	x.press1("remove-confirm")
+	x.pass(100 * ms)
+	if a.requireKeys(t, all...); !strings.Contains(x.find("remove-asked-note").Text, justChanged) {
+		t.Error("nothing tells that it was too early")
+	}
+	x.pass(700 * ms)
+	x.click("remove-confirm")
+	a.requireKeys(t, "old c", "used")
+	x.wait(func() bool { return x.on("removed") && !x.on("remove-confirm") })
+	x.click(undoRemoval)
+	x.waitNames("old a", "old b", "old c")
+}
+
+// What the answer is about can change while the question is open.
+func TestUnusedChangedDuringTheQuestion(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		code string
+		left []string
+	}{
+		"a key is used again": {calls(`lokyn.L("used")`, `lokyn.L(x)`, `lokyn.L("old a")`), []string{"old a", "old c", "used"}},
+		"locked again":        {calls(`lokyn.L("used")`, `lokyn.L(x)`, `lokyn.L(z)`), []string{"old a", "old b", "old c", "used"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, x := withIgnored(t, "x")
+			x.tick("old a", "old b")
+			x.click(removeButton)
+			x.waitOn("remove-confirm")
+			a.refreshing.Lock() // The window does not show the change yet.
+			a.rewrite(t, files{"a.go": test.code})
+			x.press1("remove-confirm")
+			a.refreshing.Unlock()
+			a.requireKeys(t, "old a", "old b", "old c", "used")
+			x.wait(func() bool { return !x.on("remove-confirm") && x.on("problem") })
+			x.click("problem-dismiss")
+			x.wait(func() bool {
+				return a.view.Get().Lock == workspace.LockedByExpressions || len(a.unused.ticked.Get().keys) == 1
+			})
+			x.pass(700 * ms)
+			x.press1(removeButton)
+			x.pass(700 * ms)
+			if x.on("remove-confirm") {
+				x.press1("remove-confirm")
+				x.pass(100 * ms)
+			}
+			a.requireKeys(t, test.left...)
+		})
+	}
 }
 
 func TestUnusedLockedByBrokenFiles(t *testing.T) {
@@ -352,4 +477,27 @@ func TestDecisionsInASmallWindow(t *testing.T) {
 	a.selected.Set(selection{"k", true})
 	x.waitOn("problem-key")
 	check(singularButton, pluralButton)
+}
+
+func TestUnusedIgnoredInASmallWindow(t *testing.T) {
+	t.Parallel()
+	_, x := withIgnored(t, "x", "y")
+	x.ui.Viewport.W, x.ui.Viewport.H = 480, 400
+	x.settle()
+	inside := func(ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			if w := x.find(id); w.Hidden || w.Bounds.H == 0 || w.Bounds.X < 0 || w.Bounds.Y < 0 || w.Bounds.X+w.Bounds.W > 480 || w.Bounds.Y+w.Bounds.H > 390 {
+				t.Errorf("%s is at %+v", id, w.Bounds)
+			}
+		}
+	}
+	inside("ignored-keys", "ignored-keys-text", "ignored-expressions", "tick-all", removeButton) // Without scrolling.
+	x.click("tick-all")
+	x.click(removeButton)
+	x.waitOn("remove-confirm")
+	inside("remove-cancel", "remove-confirm", "remove-about")
+	x.press1("remove-confirm")
+	x.waitOn(undoRemoval)
+	inside(undoRemoval)
 }

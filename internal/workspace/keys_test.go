@@ -19,6 +19,7 @@ func requireCountsMatch(t *testing.T, w *Workspace) {
 		Unused:      len(w.Keys(FilterUnused, "")),
 		Problems:    len(w.Keys(FilterProblems, "")),
 		Expressions: got.Expressions,
+		Ignored:     got.Ignored,
 	}
 	if got != want {
 		t.Errorf("counts = %+v, want %+v", got, want)
@@ -49,8 +50,8 @@ func TestKeyStates(t *testing.T) {
 	requireKeys(t, w, FilterUnused, "ignored unused")
 	requireKeys(t, w, FilterProblems, "both conflict conflict2 few")
 	requireCountsMatch(t, w)
-	if got := w.Counts().Expressions; got != 0 {
-		t.Errorf("expressions = %d", got)
+	if got := w.Counts(); got.Expressions != 0 || got.Ignored != 1 {
+		t.Errorf("expressions = %d, ignored = %d", got.Expressions, got.Ignored)
 	}
 	for key, plural := range map[engine.Key]bool{"done": false, "Items": true, "conflict": true, "conflict2": false, "few": true, "new": false} {
 		d := detail(t, w, key)

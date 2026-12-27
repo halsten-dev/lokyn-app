@@ -7,6 +7,14 @@
 	"\"%s\" was added. Confirm the list when it is complete.": "« %s » a été ajoutée. Confirmez la liste quand elle est complète.",
 	"\"%s\" was renamed to \"%s\".": "« %s » a été renommée en « %s ».",
 	"\"%s\" will not be suggested again until the project is opened the next time.": "« %s » ne sera plus proposée jusqu'à la prochaine ouverture du projet.",
+	"%d expressions are ignored. They may use keys listed here, so check these before you remove them.": {
+		"One": "%d expression est ignorée. Elle peut utiliser des clés de cette liste : vérifiez-les avant de les supprimer.",
+		"Other": "%d expressions sont ignorées. Elles peuvent utiliser des clés de cette liste : vérifiez-les avant de les supprimer."
+	},
+	"%d expressions are ignored. They may use these keys, and the program then shows texts without a translation. You can undo the removal.": {
+		"One": "%d expression est ignorée. Elle peut utiliser ces clés, et le programme afficherait alors des textes sans traduction. Vous pouvez annuler la suppression.",
+		"Other": "%d expressions sont ignorées. Elles peuvent utiliser ces clés, et le programme afficherait alors des textes sans traduction. Vous pouvez annuler la suppression."
+	},
 	"%d keys lack a text in at least one language.": {
 		"One": "Il manque un texte à %d clé dans au moins une langue.",
 		"Other": "Il manque un texte à %d clés dans au moins une langue."
@@ -230,6 +238,10 @@
 		"One": "Supprimer %d clé",
 		"Other": "Supprimer %d clés"
 	},
+	"Remove %d keys?": {
+		"One": "Supprimer %d clé ?",
+		"Other": "Supprimer %d clés ?"
+	},
 	"Remove from this list": "Retirer de cette liste",
 	"Rename": "Renommer",
 	"Rename moves all texts to the new key, also in the lists of expressions. The old key is gone then. You can undo this.": "Renommer déplace tous les textes vers la nouvelle clé et remplace aussi l'ancienne dans les listes des expressions. L'ancienne clé n'existe plus ensuite. Vous pourrez revenir en arrière.",
@@ -398,7 +410,7 @@
 	"Undo": "Annuler",
 	"Unused": "Inutilisées",
 	"Unused key": "Clé inutilisée",
-	"Unused keys cannot be removed now, because the code may still need them. First confirm a list for the undecided expressions, or ignore them, and correct the files that cannot be read.": "Les clés inutilisées ne peuvent pas être supprimées maintenant, car le code peut encore en avoir besoin. Confirmez d'abord une liste pour les expressions à décider, ou ignorez-les, et corrigez les fichiers illisibles.",
+	"Unused keys cannot be removed now, because the code may still need them. First confirm a list for each undecided expression, and correct the files that cannot be read.": "Les clés inutilisées ne peuvent pas être supprimées maintenant, car le code peut encore en avoir besoin. Confirmez d'abord une liste pour chaque expression à décider, et corrigez les fichiers illisibles.",
 	"Unused keys cannot be removed while %d expressions are undecided, because these may stand for them.": {
 		"One": "Les clés inutilisées ne peuvent pas être supprimées tant que %d expression reste à décider, car elle peut les représenter.",
 		"Other": "Les clés inutilisées ne peuvent pas être supprimées tant que %d expressions restent à décider, car elles peuvent les représenter."

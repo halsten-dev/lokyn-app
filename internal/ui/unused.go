@@ -16,6 +16,7 @@ const (
 	unusedPart   = "unused-panel"
 	removeButton = "remove-unused"
 	undoRemoval  = "undo-removal"
+	removeNow    = "remove-confirm"
 )
 
 // ticked is what the ticks in the list of unused keys come to. It is never changed, only
@@ -40,6 +41,11 @@ type unusedKeys struct {
 	removed *fluidui.Property[[]engine.Key]
 	from    *session
 
+	// askRemove opens the question that comes before a removal if expressions are ignored.
+	askRemove *fluidui.Property[bool]
+	asked     gate[removalBase]
+	askedNote *fluidui.Property[string]
+
 	askBroken *fluidui.Property[bool]
 	broken    *fluidui.Property[string]
 }
@@ -52,11 +58,13 @@ type removalBase struct {
 	session *session
 	ticked  *ticked
 	lock    workspace.Lock
+	ignored int // How many expressions are ignored.
 }
 
 func newUnusedKeys() unusedKeys {
 	return unusedKeys{ticked: fluidui.NewProperty(noTicks), allOn: fluidui.NewProperty(false), note: fluidui.NewProperty(""),
-		removed: fluidui.NewProperty([]engine.Key(nil)), askBroken: fluidui.NewProperty(false), broken: fluidui.NewProperty("")}
+		removed: fluidui.NewProperty([]engine.Key(nil)), askRemove: fluidui.NewProperty(false), askedNote: fluidui.NewProperty(""),
+		askBroken: fluidui.NewProperty(false), broken: fluidui.NewProperty("")}
 }
 
 // addTicks puts the ticks into the rows of the list. A tick belongs to a key and goes when
@@ -143,19 +151,25 @@ func (a *App) tickKey(key engine.Key, on bool) {
 // removalBase has no ticks unless they are those of the list on screen, for this project. The
 // list can be behind the filter and the open project.
 func (a *App) removalBase() removalBase {
-	base := removalBase{a.current(), a.unused.ticked.Get(), a.view.Get().Lock}
+	view := a.view.Get()
+	base := removalBase{a.current(), a.unused.ticked.Get(), view.Lock, view.Counts.Ignored}
 	if base.session == nil || base.ticked.session != base.session.id {
 		base.ticked = noTicks
 	}
 	return base
 }
 
-// removeTicked removes the ticked keys in the list. The workspace checks again that all of
-// them are unused, and removes none otherwise.
+// canRemove tells whether there is anything to remove on the page.
+func (a *App) canRemove(base removalBase) bool {
+	return base.session != nil && a.filter.Get() == filterUnused && len(base.ticked.keys) > 0 && base.lock == workspace.Unlocked
+}
+
+// removeTicked removes the ticked keys in the list, after a question if expressions are
+// ignored: nobody knows which keys these use.
 func (a *App) removeTicked() {
 	u, base := &a.unused, a.removalBase()
 	allowed := u.drawn.allows(a, base)
-	if base.session == nil || a.filter.Get() != filterUnused || len(base.ticked.keys) == 0 || base.lock != workspace.Unlocked {
+	if !a.canRemove(base) {
 		return
 	}
 	if !allowed {
@@ -163,6 +177,35 @@ func (a *App) removeTicked() {
 		return
 	}
 	u.note.Set("")
+	if base.ignored > 0 {
+		u.askedNote.Set("")
+		u.askRemove.Set(true)
+		return
+	}
+	a.removeKeys(base)
+}
+
+// removeAsked is the answer to the question.
+func (a *App) removeAsked() {
+	u, base := &a.unused, a.removalBase()
+	allowed := u.asked.allows(a, base)
+	switch {
+	case !u.askRemove.Get():
+	case !a.canRemove(base):
+		u.askRemove.Set(false)
+		a.tellTooEarly(u.note)
+	case !allowed:
+		a.tellTooEarly(u.askedNote)
+	default:
+		u.askRemove.Set(false)
+		a.removeKeys(base)
+	}
+}
+
+// removeKeys removes the ticked keys of base. The workspace checks again that all of them are
+// unused, and removes none otherwise.
+func (a *App) removeKeys(base removalBase) {
+	u := &a.unused
 	a.problem.Set("")
 	if err := base.session.ws.RemoveUnused(base.ticked.keys); err != nil {
 		a.fail(err)
@@ -220,6 +263,33 @@ func removalLockText(v projectView) string {
 		return lockedText(v)
 	}
 	return ""
+}
+
+// ignoredText warns that the list can have keys which the program needs, or is empty. While
+// nothing can be removed, removalLockText tells more.
+func ignoredText(v projectView) string {
+	n := v.Counts.Ignored
+	if v.Counts.Unused == 0 || v.Lock != workspace.Unlocked || n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(lokyn.P("%d expressions are ignored. They may use keys listed here, so check these before you remove them.", n), n)
+}
+
+// openIgnored shows the first ignored expression.
+func (a *App) openIgnored() {
+	s := a.current()
+	if s == nil {
+		return
+	}
+	a.search.Set("")
+	a.filter.Set(filterExpressions)
+	a.showExpressions(s)
+	for _, r := range a.expressionRowsShown.Get() {
+		if !r.Gone && r.Status == engine.VariableIgnored {
+			a.expression.Set(r.Var)
+			return
+		}
+	}
 }
 
 func (a *App) openExpressions() {
@@ -295,6 +365,9 @@ func (a *App) unusedPanel() fluidui.Element {
 		).Gap(12).Align(fluidui.AlignCenter).Wrap().Fluid(),
 		smallText("remove-note", u.note),
 		smallText("remove-hidden", hidden),
+		notice("ignored-keys", fluidui.ToneNone, fluidui.Computed(a.view, ignoredText),
+			fluidui.Button(lokyn.L("Show the expressions")).ID("ignored-expressions").Variant(fluidui.Outline).Small().
+				OnClick(a.openIgnored)).Fluid(),
 		notice("remove-locked", fluidui.ToneNone, reason,
 			fluidui.Button(lokyn.L("Show the expressions")).ID("locked-expressions").Variant(fluidui.Outline).Small().
 				BindVisible(lockedBy(workspace.LockedByExpressions)).OnClick(a.openExpressions),
@@ -302,6 +375,34 @@ func (a *App) unusedPanel() fluidui.Element {
 				BindVisible(lockedBy(workspace.LockedByBrokenFiles)).OnClick(a.showBroken)).Fluid(),
 	).ID(unusedPart).Gap(8).Fluid().NoShrink().BindVisible(fluidui.Computed(a.filter, func(id string) bool { return id == filterUnused })).
 		WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) { u.drawn.draw(a, ui, w, a.removalBase()) })
+}
+
+// removeDialog says what the user may not know about the ticked keys.
+func (a *App) removeDialog() fluidui.Element {
+	u := &a.unused
+	count := func(f func(n int) string) fluidui.Ref[string] {
+		return fluidui.Computed(u.ticked, func(t *ticked) string { return f(len(t.keys)) })
+	}
+	about := fluidui.Computed(a.view, func(v projectView) string {
+		n := v.Counts.Ignored
+		return fmt.Sprintf(lokyn.P("%d expressions are ignored. They may use these keys, and the program then shows texts without a translation. You can undo the removal.", n), n)
+	})
+	confirm := fluidui.Button("").ID(removeNow).Variant(fluidui.Destructive).
+		BindText(count(func(n int) string { return fmt.Sprintf(lokyn.P("Remove %d keys", n), n) })).OnClick(a.removeAsked)
+	confirm.Widget.OnPointer = a.notePress
+	return question(
+		fluidui.Text("").ID("remove-about").BindText(about).Fluid(),
+		smallText("remove-asked-note", u.askedNote),
+		fluidui.FlexRow(
+			fluidui.Button(lokyn.L("Cancel")).ID("remove-cancel").Variant(fluidui.Outline).CloseTarget("remove-ask"),
+			confirm,
+		).Gap(8).Wrap().WithBeforeLayout(func(ui *fluidui.UI, w *fluidui.Widget) {
+			if u.askRemove.Get() { // A closed dialog is not hidden.
+				u.asked.draw(a, ui, w, a.removalBase())
+			}
+		}),
+	).ID("remove-ask").BindTitle(count(func(n int) string { return fmt.Sprintf(lokyn.P("Remove %d keys?", n), n) })).
+		BindOpen(u.askRemove).OnOpenChange(a.focusFirst("remove-cancel"))
 }
 
 // brokenDialog names all files that cannot be read. The notice on the page has only some.

@@ -53,6 +53,8 @@ type Counts struct {
 	All, Missing, New, Unused, Problems int
 	// Expressions counts the unresolved expressions and those to review.
 	Expressions int
+	// Ignored counts the ignored expressions. Unused keys can be theirs.
+	Ignored int
 }
 
 // usage is how the code uses a key, itself or through linked expressions.
@@ -71,6 +73,7 @@ type usages struct {
 	keys      map[engine.Key]*usage
 	statuses  map[engine.Var]engine.VariableStatus
 	undecided int // Expressions that are unresolved or to review.
+	ignored   int // Expressions that count as ignored.
 }
 
 func (w *Workspace) usages() *usages {
@@ -88,6 +91,9 @@ func (w *Workspace) usages() *usages {
 		status := u.statuses[v.Var]
 		if status == engine.VariableUnresolved || status == engine.VariableReview {
 			u.undecided++
+		}
+		if status == engine.VariableIgnored {
+			u.ignored++
 		}
 		if status == engine.VariableLinked || status == engine.VariableReview {
 			for _, key := range u.links.keys[v.Var] {
@@ -242,7 +248,7 @@ func (w *Workspace) keyIndex() *index {
 	})
 
 	x := &index{state: w.current, used: used, rows: make([]KeyRow, len(rows))}
-	x.counts = Counts{All: len(rows), Expressions: used.undecided}
+	x.counts = Counts{All: len(rows), Expressions: used.undecided, Ignored: used.ignored}
 	for i, row := range rows {
 		x.rows[i] = row.KeyRow
 		for filter, count := range map[Filter]*int{

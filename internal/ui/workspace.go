@@ -94,7 +94,7 @@ func (a *App) resetPage() {
 
 // dialogs returns the state of every dialog over the page.
 func (a *App) dialogs() []*fluidui.Property[bool] {
-	return []*fluidui.Property[bool]{a.askDiscard, a.newKey.open, a.askSingular, a.unused.askBroken, a.translation.ask, a.translation.noKey,
+	return []*fluidui.Property[bool]{a.askDiscard, a.newKey.open, a.askSingular, a.unused.askRemove, a.unused.askBroken, a.translation.ask, a.translation.noKey,
 		a.exporting.open, a.leaveOpen}
 }
 

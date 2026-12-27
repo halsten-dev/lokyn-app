@@ -7,6 +7,14 @@
 	"\"%s\" was added. Confirm the list when it is complete.": "\"%s\" was added. Confirm the list when it is complete.",
 	"\"%s\" was renamed to \"%s\".": "\"%s\" was renamed to \"%s\".",
 	"\"%s\" will not be suggested again until the project is opened the next time.": "\"%s\" will not be suggested again until the project is opened the next time.",
+	"%d expressions are ignored. They may use keys listed here, so check these before you remove them.": {
+		"One": "%d expression is ignored. It may use keys listed here, so check these before you remove them.",
+		"Other": "%d expressions are ignored. They may use keys listed here, so check these before you remove them."
+	},
+	"%d expressions are ignored. They may use these keys, and the program then shows texts without a translation. You can undo the removal.": {
+		"One": "%d expression is ignored. It may use these keys, and the program then shows texts without a translation. You can undo the removal.",
+		"Other": "%d expressions are ignored. They may use these keys, and the program then shows texts without a translation. You can undo the removal."
+	},
 	"%d keys lack a text in at least one language.": {
 		"One": "%d key lacks a text in at least one language.",
 		"Other": "%d keys lack a text in at least one language."
@@ -230,6 +238,10 @@
 		"One": "Remove %d key",
 		"Other": "Remove %d keys"
 	},
+	"Remove %d keys?": {
+		"One": "Remove %d key?",
+		"Other": "Remove %d keys?"
+	},
 	"Remove from this list": "Remove from this list",
 	"Rename": "Rename",
 	"Rename moves all texts to the new key, also in the lists of expressions. The old key is gone then. You can undo this.": "Rename moves all texts to the new key, also in the lists of expressions. The old key is gone then. You can undo this.",
@@ -398,7 +410,7 @@
 	"Undo": "Undo",
 	"Unused": "Unused",
 	"Unused key": "Unused key",
-	"Unused keys cannot be removed now, because the code may still need them. First confirm a list for the undecided expressions, or ignore them, and correct the files that cannot be read.": "Unused keys cannot be removed now, because the code may still need them. First confirm a list for the undecided expressions, or ignore them, and correct the files that cannot be read.",
+	"Unused keys cannot be removed now, because the code may still need them. First confirm a list for each undecided expression, and correct the files that cannot be read.": "Unused keys cannot be removed now, because the code may still need them. First confirm a list for each undecided expression, and correct the files that cannot be read.",
 	"Unused keys cannot be removed while %d expressions are undecided, because these may stand for them.": {
 		"One": "Unused keys cannot be removed while %d expression is undecided, because it may stand for them.",
 		"Other": "Unused keys cannot be removed while %d expressions are undecided, because these may stand for them."

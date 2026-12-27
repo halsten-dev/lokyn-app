@@ -52,7 +52,7 @@ var known = []struct {
 		return lokyn.L("Some earlier edits do not fit the project any more and were left out. Look at them and repeat them if you still need them.")
 	}},
 	{workspace.ErrLocked, func() string {
-		return lokyn.L("Unused keys cannot be removed now, because the code may still need them. First confirm a list for the undecided expressions, or ignore them, and correct the files that cannot be read.")
+		return lokyn.L("Unused keys cannot be removed now, because the code may still need them. First confirm a list for each undecided expression, and correct the files that cannot be read.")
 	}},
 	{workspace.ErrKeyExists, func() string { return lokyn.L("This key exists already. Choose another name.") }},
 	{workspace.ErrKeyEmpty, func() string { return lokyn.L("The key is empty. Enter a text.") }},

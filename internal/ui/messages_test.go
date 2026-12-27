@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -40,6 +42,24 @@ func TestMessages(t *testing.T) {
 	// What the error is about must not get lost.
 	if text := message(fmt.Errorf("key %q: %w", "welcome", workspace.ErrKeyExists)); !strings.Contains(text, "welcome") {
 		t.Errorf("%q does not name the key", text)
+	}
+}
+
+// Ignoring opens the lock too, but its keys may be needed. So nothing recommends it for that.
+func TestLockedDoesNotRecommendIgnoring(t *testing.T) {
+	t.Parallel()
+	const key = "Unused keys cannot be removed now, because the code may still need them. First confirm a list for each undecided expression, and correct the files that cannot be read."
+	if text := message(workspace.ErrLocked); text != key {
+		t.Errorf("the message is %q", text)
+	}
+	for _, lang := range []string{"en", "fr", "de"} {
+		content, err := os.ReadFile(filepath.Join(repository, "translations", lang+".json"))
+		must(t, err)
+		var texts map[string]any
+		must(t, json.Unmarshal(content, &texts))
+		if text, _ := texts[key].(string); text == "" || strings.Contains(strings.ToLower(text), "ignor") {
+			t.Errorf("%s: %q", lang, text)
+		}
 	}
 }
 

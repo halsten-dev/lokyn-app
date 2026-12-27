@@ -74,7 +74,11 @@ and confirm the list.
 This matters for two reasons. Keys that are not listed get no translation, and your program
 then shows them untranslated. And they look unused, although the code needs them. The app
 therefore links nothing by itself, and it does not remove unused keys while an expression is
-undecided. If the texts of an expression need no translation, ignore it.
+undecided.
+
+Ignore an expression only if its texts need no translation. Keys that only ignored
+expressions use look unused too, although the program may need them, so the app says how many
+expressions are ignored before you remove anything.
 
 If the code around an expression changes, the app may ask you to check its list again.
 

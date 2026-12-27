@@ -7,6 +7,14 @@
 	"\"%s\" was added. Confirm the list when it is complete.": "„%s“ wurde hinzugefügt. Bestätigen Sie die Liste, wenn sie vollständig ist.",
 	"\"%s\" was renamed to \"%s\".": "„%s“ wurde in „%s“ umbenannt.",
 	"\"%s\" will not be suggested again until the project is opened the next time.": "„%s“ wird erst wieder vorgeschlagen, wenn das Projekt das nächste Mal geöffnet wird.",
+	"%d expressions are ignored. They may use keys listed here, so check these before you remove them.": {
+		"One": "%d Ausdruck wird ignoriert. Er verwendet vielleicht Schlüssel aus dieser Liste. Prüfen Sie diese, bevor Sie sie entfernen.",
+		"Other": "%d Ausdrücke werden ignoriert. Sie verwenden vielleicht Schlüssel aus dieser Liste. Prüfen Sie diese, bevor Sie sie entfernen."
+	},
+	"%d expressions are ignored. They may use these keys, and the program then shows texts without a translation. You can undo the removal.": {
+		"One": "%d Ausdruck wird ignoriert. Er verwendet vielleicht diese Schlüssel, und das Programm zeigt dann Texte ohne Übersetzung. Sie können das Entfernen rückgängig machen.",
+		"Other": "%d Ausdrücke werden ignoriert. Sie verwenden vielleicht diese Schlüssel, und das Programm zeigt dann Texte ohne Übersetzung. Sie können das Entfernen rückgängig machen."
+	},
 	"%d keys lack a text in at least one language.": {
 		"One": "%d Schlüssel fehlt ein Text in mindestens einer Sprache.",
 		"Other": "%d Schlüsseln fehlt ein Text in mindestens einer Sprache."
@@ -230,6 +238,10 @@
 		"One": "%d Schlüssel entfernen",
 		"Other": "%d Schlüssel entfernen"
 	},
+	"Remove %d keys?": {
+		"One": "%d Schlüssel entfernen?",
+		"Other": "%d Schlüssel entfernen?"
+	},
 	"Remove from this list": "Aus dieser Liste entfernen",
 	"Rename": "Umbenennen",
 	"Rename moves all texts to the new key, also in the lists of expressions. The old key is gone then. You can undo this.": "Umbenennen verschiebt alle Texte zum neuen Schlüssel und ersetzt den alten auch in den Listen der Ausdrücke. Den alten Schlüssel gibt es dann nicht mehr. Sie können das rückgängig machen.",
@@ -398,7 +410,7 @@
 	"Undo": "Rückgängig",
 	"Unused": "Nicht verwendet",
 	"Unused key": "Nicht verwendeter Schlüssel",
-	"Unused keys cannot be removed now, because the code may still need them. First confirm a list for the undecided expressions, or ignore them, and correct the files that cannot be read.": "Nicht verwendete Schlüssel lassen sich jetzt nicht entfernen, weil der Code sie noch brauchen könnte. Bestätigen Sie zuerst eine Liste für die unentschiedenen Ausdrücke oder ignorieren Sie sie, und berichtigen Sie die Dateien, die nicht gelesen werden können.",
+	"Unused keys cannot be removed now, because the code may still need them. First confirm a list for each undecided expression, and correct the files that cannot be read.": "Nicht verwendete Schlüssel lassen sich jetzt nicht entfernen, weil der Code sie noch brauchen könnte. Bestätigen Sie zuerst eine Liste für jeden unentschiedenen Ausdruck, und berichtigen Sie die Dateien, die nicht gelesen werden können.",
 	"Unused keys cannot be removed while %d expressions are undecided, because these may stand for them.": {
 		"One": "Nicht verwendete Schlüssel lassen sich nicht entfernen, solange %d Ausdruck unentschieden ist, weil er für sie stehen kann.",
 		"Other": "Nicht verwendete Schlüssel lassen sich nicht entfernen, solange %d Ausdrücke unentschieden sind, weil diese für sie stehen können."

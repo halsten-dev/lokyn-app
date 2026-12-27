@@ -270,6 +270,7 @@ func (a *App) Content() fluidui.Element {
 		).Fluid().MinHeight(fluidui.Percent(100))).Fill(),
 		a.discardDialog(),
 		a.singularDialog(),
+		a.removeDialog(),
 		a.brokenDialog(),
 		a.newKeyDialog(),
 		a.translationDialog(),
