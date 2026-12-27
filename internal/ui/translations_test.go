@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -95,6 +96,20 @@ func TestAppIsFullyTranslated(t *testing.T) {
 					t.Errorf("%s: %q has %q, want %q", text.Lang, form, got, want)
 				}
 			}
+		}
+	}
+}
+
+// "This expression" would be the one on screen, but the text is about the earlier one.
+func TestOldExpressionIsNotThisOne(t *testing.T) {
+	const key = "That expression had another text. Use the earlier decision only if it fits this one."
+	for lang, wrong := range map[string]string{"de": "Dieser", "fr": "Cette"} {
+		content, err := os.ReadFile("../../translations/" + lang + ".json")
+		must(t, err)
+		var texts map[string]any
+		must(t, json.Unmarshal(content, &texts))
+		if text, _ := texts[key].(string); text == "" || strings.HasPrefix(text, wrong) {
+			t.Errorf("%s: %q", lang, text)
 		}
 	}
 }

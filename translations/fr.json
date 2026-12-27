@@ -285,7 +285,7 @@
 	"Text missing": "Texte manquant",
 	"Texts of the key \"%s\" that are in no file": "Textes de la clé « %s » qui ne sont dans aucun fichier",
 	"That did not work. Correct the cause and try again.": "Cela n'a pas fonctionné. Corrigez la cause et réessayez.",
-	"That expression had another text. Use the earlier decision only if it fits this one.": "Cette expression avait un autre texte. Ne reprenez l'ancienne décision que si elle convient aussi ici.",
+	"That expression had another text. Use the earlier decision only if it fits this one.": "L'ancienne expression avait un autre texte. Ne reprenez la décision prise alors que si elle convient aussi ici.",
 	"The app cannot read what is in it. The file is moved aside, not deleted, and edits are protected from then on.": "L'application ne peut pas en lire le contenu. Le fichier est mis de côté, pas supprimé, et les modifications sont ensuite protégées.",
 	"The app does not manage %s any more. Its file %s stays as it is, if there is one. Its texts disappear from the app, and come back from the file if you add the language again.": "L'application ne gère plus %s. Son fichier %s reste tel quel, s'il existe. Ses textes disparaissent de l'application, et reviennent depuis le fichier si vous ajoutez de nouveau la langue.",
 	"The app settings could not be read. Saving replaces the old file with what is here.": "Les paramètres de l'application n'ont pas pu être lus. Enregistrer remplace l'ancien fichier par ce qui est ici.",

@@ -285,7 +285,7 @@
 	"Text missing": "Text fehlt",
 	"Texts of the key \"%s\" that are in no file": "Texte des Schlüssels „%s“, die in keiner Datei stehen",
 	"That did not work. Correct the cause and try again.": "Das hat nicht geklappt. Beheben Sie die Ursache und versuchen Sie es noch einmal.",
-	"That expression had another text. Use the earlier decision only if it fits this one.": "Dieser Ausdruck hatte einen anderen Text. Übernehmen Sie die frühere Entscheidung nur, wenn sie auch hier passt.",
+	"That expression had another text. Use the earlier decision only if it fits this one.": "Der frühere Ausdruck hatte einen anderen Text. Übernehmen Sie die Entscheidung von damals nur, wenn sie auch hier passt.",
 	"The app cannot read what is in it. The file is moved aside, not deleted, and edits are protected from then on.": "Die App kann den Inhalt nicht lesen. Die Datei wird umbenannt, nicht gelöscht, und Änderungen sind danach geschützt.",
 	"The app does not manage %s any more. Its file %s stays as it is, if there is one. Its texts disappear from the app, and come back from the file if you add the language again.": "Die App verwaltet %s nicht mehr. Die Datei %s bleibt, wie sie ist, falls es sie gibt. Die Texte verschwinden aus der App und kommen aus der Datei zurück, wenn Sie die Sprache wieder hinzufügen.",
 	"The app settings could not be read. Saving replaces the old file with what is here.": "Die App-Einstellungen konnten nicht gelesen werden. Speichern ersetzt die alte Datei durch das, was hier steht.",
