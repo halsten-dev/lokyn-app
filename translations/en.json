@@ -43,7 +43,10 @@
 		"One": "%d more ticked key is not in the list because of the search. It stays.",
 		"Other": "%d more ticked keys are not in the list because of the search. They stay."
 	},
-	"%d of %d ticked": "%d of %d ticked",
+	"%d of %d ticked": {
+		"One": "%d of %d ticked",
+		"Other": "%d of %d ticked"
+	},
 	"%d texts were translated. Look through them, and undo if you do not want them.": {
 		"One": "%d text was translated. Look at it, and undo if you do not want it.",
 		"Other": "%d texts were translated. Look through them, and undo if you do not want them."

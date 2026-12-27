@@ -345,7 +345,7 @@ func (a *App) unusedPanel() fluidui.Element {
 					BindEnabled(fluidui.Computed(u.ticked, func(t *ticked) bool { return t.all > 0 })).
 					OnChange(func(on bool) { a.tick(func(keyRow) bool { return on }) }),
 				fluidui.Text("").ID("ticked").BindText(count(func(t *ticked) string {
-					return fmt.Sprintf(lokyn.L("%d of %d ticked"), len(t.keys), t.all)
+					return fmt.Sprintf(lokyn.P("%d of %d ticked", t.all), len(t.keys), t.all)
 				})),
 			).Gap(8).Align(fluidui.AlignCenter),
 			fluidui.Button("").ID(removeButton).Variant(fluidui.Destructive).Small().

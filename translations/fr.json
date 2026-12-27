@@ -43,7 +43,10 @@
 		"One": "%d autre clé cochée n'est pas dans la liste à cause de la recherche. Elle est conservée.",
 		"Other": "%d autres clés cochées ne sont pas dans la liste à cause de la recherche. Elles sont conservées."
 	},
-	"%d of %d ticked": "%d sur %d cochées",
+	"%d of %d ticked": {
+		"One": "%d sur %d cochée",
+		"Other": "%d sur %d cochées"
+	},
 	"%d texts were translated. Look through them, and undo if you do not want them.": {
 		"One": "%d texte a été traduit. Relisez-le, et annulez si vous n'en voulez pas.",
 		"Other": "%d textes ont été traduits. Relisez-les, et annulez si vous n'en voulez pas."

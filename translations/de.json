@@ -43,7 +43,10 @@
 		"One": "%d weiterer angekreuzter Schlüssel ist wegen der Suche nicht in der Liste. Er bleibt erhalten.",
 		"Other": "%d weitere angekreuzte Schlüssel sind wegen der Suche nicht in der Liste. Sie bleiben erhalten."
 	},
-	"%d of %d ticked": "%d von %d angekreuzt",
+	"%d of %d ticked": {
+		"One": "%d von %d angekreuzt",
+		"Other": "%d von %d angekreuzt"
+	},
 	"%d texts were translated. Look through them, and undo if you do not want them.": {
 		"One": "%d Text wurde übersetzt. Sehen Sie ihn durch und machen Sie die Übersetzung rückgängig, wenn Sie sie nicht wollen.",
 		"Other": "%d Texte wurden übersetzt. Sehen Sie sie durch und machen Sie die Übersetzung rückgängig, wenn Sie sie nicht wollen."

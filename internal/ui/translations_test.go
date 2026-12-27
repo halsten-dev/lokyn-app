@@ -80,8 +80,8 @@ func TestAppIsFullyTranslated(t *testing.T) {
 	verbs := regexp.MustCompile(`%[^a-zA-Z%]*[a-zA-Z%]`)
 	for _, row := range w.Keys(workspace.FilterAll, "") {
 		key := string(row.Key)
-		// One that counts something needs a form for one. This one has no word that changes.
-		if !row.Plural && strings.Contains(key, "%d") && key != "%d of %d ticked" {
+		// One that counts something needs a form for one.
+		if !row.Plural && strings.Contains(key, "%d") {
 			t.Errorf("%q counts, but has no plural forms", key)
 		}
 		k, _ := w.Key(row.Key)
