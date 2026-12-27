@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,7 +51,18 @@ func (w *watching) write(name string) {
 }
 func (w *watching) rename(from, to string) {
 	w.t.Helper()
-	w.check(os.Rename(w.path(from), w.path(to)))
+	w.check(retry(func() error { return os.Rename(w.path(from), w.path(to)) }))
+}
+
+// retry tries again for a moment on Windows, as git does: a folder cannot be renamed or
+// removed while any program reads it, and the watcher reads new ones. A folder that stays
+// open still fails.
+func retry(f func() error) error {
+	err := f()
+	for end := time.Now().Add(time.Second); err != nil && runtime.GOOS == "windows" && time.Now().Before(end); err = f() {
+		time.Sleep(time.Millisecond)
+	}
+	return err
 }
 
 func (w *watching) expect(want Kind) {
@@ -222,7 +234,7 @@ func TestFoldersThatComeAndGo(t *testing.T) {
 		w.mkdir(from + "/c")
 		w.write(from + "/c/x.go")
 		w.rename(from, to)
-		w.check(os.RemoveAll(w.path(to)))
+		w.check(retry(func() error { return os.RemoveAll(w.path(to)) }))
 	}
 	w.write("y.go") // They may all have gone before any code in them was seen.
 	w.expect(Sources)
