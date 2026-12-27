@@ -10,8 +10,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/fsnotify/fsnotify"
 )
 
 type watching struct {
@@ -239,7 +237,7 @@ func TestFolderThatCannotBeWatched(t *testing.T) {
 	root := t.TempDir()
 	kinds := make(chan Kind, 100)
 	var full atomic.Bool
-	stop, err := startWith(root, nil, func(k Kind) { kinds <- k }, func(files *fsnotify.Watcher, folder string) error {
+	stop, err := startWith(root, nil, func(k Kind) { kinds <- k }, func(files folders, folder string) error {
 		if full.Load() {
 			return syscall.ENOSPC
 		}
@@ -259,7 +257,7 @@ func TestFolderThatCannotBeWatched(t *testing.T) {
 	w.write("x.go")
 	w.expect(Sources)
 
-	if _, err := startWith(root, nil, func(Kind) {}, func(*fsnotify.Watcher, string) error { return syscall.ENOSPC }); err == nil ||
+	if _, err := startWith(root, nil, func(Kind) {}, func(folders, string) error { return syscall.ENOSPC }); err == nil ||
 		!strings.Contains(err.Error(), "limit") {
 		t.Errorf("error = %v", err)
 	}
@@ -270,7 +268,7 @@ func TestStopWhileAddingAFolder(t *testing.T) {
 	root := t.TempDir()
 	var slow atomic.Bool
 	adding, proceed, added := make(chan bool), make(chan bool), make(chan error, 1)
-	stop, err := startWith(root, nil, func(Kind) {}, func(files *fsnotify.Watcher, folder string) error {
+	stop, err := startWith(root, nil, func(Kind) {}, func(files folders, folder string) error {
 		if !slow.CompareAndSwap(true, false) {
 			return files.Add(folder)
 		}
@@ -305,7 +303,7 @@ func TestStopWhileAddingAFolder(t *testing.T) {
 func TestFolderGoneWhileAdding(t *testing.T) {
 	root := t.TempDir()
 	kinds := make(chan Kind, 100)
-	stop, err := startWith(root, nil, func(k Kind) { kinds <- k }, func(files *fsnotify.Watcher, folder string) error {
+	stop, err := startWith(root, nil, func(k Kind) { kinds <- k }, func(files folders, folder string) error {
 		if filepath.Base(folder) != "a" {
 			return files.Add(folder)
 		}
