@@ -127,6 +127,10 @@ func TestScanBrokenFromStart(t *testing.T) {
 	result := scan(t, NewScanner(root))
 	requireKeys(t, result, "Valid")
 	requireBroken(t, result, "sub/broken.go")
+	// The user sees this next to the file, and the whole path takes much room.
+	if text := result.Broken[0].Err.Error(); !strings.HasPrefix(text, "sub/broken.go:") || strings.Contains(text, filepath.Base(root)) {
+		t.Errorf("the error is %q", text)
+	}
 
 	keys, _, err := DiscoverKeys(root)
 	if err == nil || !strings.Contains(err.Error(), "broken.go") || !keys.ContainsKey("Valid") {

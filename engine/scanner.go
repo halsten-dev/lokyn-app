@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"go/parser"
+	"go/scanner"
 	"io/fs"
 	"maps"
 	"os"
@@ -91,6 +92,13 @@ func (s *Scanner) ScanContext(ctx context.Context) (ScanResult, error) {
 			path := filepath.Join(root, filepath.FromSlash(file))
 			parsed, err := parser.ParseFile(source.fset, path, content, 0)
 			if err != nil {
+				// The errors name the whole path.
+				var list scanner.ErrorList
+				if errors.As(err, &list) {
+					for _, e := range list {
+						e.Pos.Filename = file
+					}
+				}
 				return err
 			}
 			source.add(path, parsed)
