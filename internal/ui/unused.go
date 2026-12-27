@@ -385,13 +385,16 @@ func (a *App) removeDialog() fluidui.Element {
 	}
 	about := fluidui.Computed(a.view, func(v projectView) string {
 		n := v.Counts.Ignored
+		if n == 0 {
+			return "" // The last one has just left the code. The question stays.
+		}
 		return fmt.Sprintf(lokyn.P("%d expressions are ignored. They may use these keys, and the program then shows texts without a translation. You can undo the removal.", n), n)
 	})
 	confirm := fluidui.Button("").ID(removeNow).Variant(fluidui.Destructive).
 		BindText(count(func(n int) string { return fmt.Sprintf(lokyn.P("Remove %d keys", n), n) })).OnClick(a.removeAsked)
 	confirm.Widget.OnPointer = a.notePress
 	return question(
-		fluidui.Text("").ID("remove-about").BindText(about).Fluid(),
+		fluidui.Text("").ID("remove-about").BindText(about).Fluid().BindVisible(filled(about)),
 		smallText("remove-asked-note", u.askedNote),
 		fluidui.FlexRow(
 			fluidui.Button(lokyn.L("Cancel")).ID("remove-cancel").Variant(fluidui.Outline).CloseTarget("remove-ask"),

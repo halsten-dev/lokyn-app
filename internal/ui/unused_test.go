@@ -241,6 +241,34 @@ func TestUnusedChangedDuringTheQuestion(t *testing.T) {
 	}
 }
 
+// The question then has no reason any more, but the user has asked for the removal.
+func TestUnusedLastIgnoredLeavesDuringTheQuestion(t *testing.T) {
+	t.Parallel()
+	a, x := withIgnored(t, "x")
+	x.tick("old a", "old b")
+	x.click(removeButton)
+	x.waitOn("remove-confirm")
+	if !x.on("remove-about") {
+		t.Error("the reason is not told")
+	}
+	a.rewrite(t, files{"a.go": calls(`lokyn.L("used")`, `lokyn.L("old b")`)})
+	for a.view.Get().Counts.Ignored != 0 || len(a.unused.ticked.Get().keys) != 1 {
+		x.frame() // Not wait, in which seconds pass for the app.
+		x.pause()
+	}
+	x.frame()
+	x.frame()
+	if x.on("remove-about") || x.sees("0 expression") {
+		t.Errorf("the reason is %q", x.find("remove-about").Text)
+	}
+	x.press1("remove-confirm") // Nobody could read that the question is about one key now.
+	a.requireKeys(t, "old a", "old b", "old c", "used")
+	x.pass(700 * ms)
+	x.press1("remove-confirm")
+	x.wait(func() bool { return !a.unused.askRemove.Get() })
+	a.requireKeys(t, "old b", "old c", "used")
+}
+
 func TestUnusedLockedByBrokenFiles(t *testing.T) {
 	content := files{"tr/en.json": threeUnused["tr/en.json"], "a.go": threeUnused["a.go"]}
 	for i := range 7 {
