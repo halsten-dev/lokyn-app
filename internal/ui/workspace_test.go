@@ -460,6 +460,99 @@ func TestTranslateMissing(t *testing.T) {
 	}
 }
 
+// getsAhead has the next jobs of the project run until ahead is closed before those who
+// started them go on.
+func getsAhead(s *session, ahead <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.launch = func(job func()) {
+		s.running.Go(job)
+		<-ahead
+	}
+}
+
+func TestTranslateProgressBeforeTheStart(t *testing.T) {
+	f := &fakeTranslator{on: func(ctx context.Context, text string) (string, error) {
+		if text == "cherry" {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return "T " + text, nil
+	}}
+	a, x := project(t, small, f.use)
+	a.translateMissing()
+	x.waitOn("translate-keep")
+	ahead := make(chan struct{})
+	defer a.translation.progress.Watch(func(p progress) {
+		if p == (progress{1, 2}) {
+			close(ahead)
+		}
+	})()
+	getsAhead(a.current(), ahead)
+	x.click("translate-keep")
+	x.settle()
+	if got := a.translation.progress.Get(); got != (progress{1, 2}) || !x.sees("1 of 2") || !x.on("translate-stop") {
+		t.Errorf("the progress is %+v, shown as %q", got, x.find("translating").Text)
+	}
+	x.click("translate-stop")
+	x.waitText("cancelled")
+}
+
+func TestTranslateResultBeforeTheStart(t *testing.T) {
+	f := &fakeTranslator{on: func(_ context.Context, text string) (string, error) {
+		if text == "cherry" {
+			return "", fmt.Errorf("lost {{.N}}: %w", deepl.ErrPlaceholder)
+		}
+		return "T " + text, nil
+	}}
+	a, x := project(t, small, f.use)
+	a.translateMissing()
+	x.waitOn("translate-keep")
+	const earlier = "what the last job did"
+	a.translation.result.Set(earlier)
+	ahead := make(chan struct{})
+	defer a.translation.result.Watch(func(text string) {
+		if text != "" { // The job tells its result after the rejected texts.
+			close(ahead)
+		}
+	})()
+	getsAhead(a.current(), ahead)
+	x.click("translate-keep")
+	x.wait(func() bool { return !a.translation.running.Get() })
+	x.settle()
+	if text := a.translation.result.Get(); !strings.Contains(text, "not translated") || !x.on("translated") {
+		t.Errorf("the result is %q", text)
+	}
+	if all := a.translation.rejected.Get(); len(all) != 1 || all[0].Key != "cherry" || !x.on("rejected") {
+		t.Errorf("rejected: %+v", all)
+	}
+}
+
+// Without a job, the panel shows the result of the last one as before.
+func TestTranslateRefused(t *testing.T) {
+	f := &fakeTranslator{}
+	a, x := project(t, small, f.use)
+	v := &a.translation
+	last := []rejectedKey{{Key: "cherry", Name: "cherry", Reason: "a reason"}}
+	v.result.Set("what the last job did")
+	v.rejected.Set(last)
+	s := a.current()
+	s.stop()
+	a.translate(s, func(context.Context) (workspace.TranslateResult, error) {
+		t.Error("the job runs")
+		return workspace.TranslateResult{}, nil
+	})
+	x.settle()
+	if v.running.Get() || v.result.Get() != "what the last job did" || !slices.Equal(v.rejected.Get(), last) || !x.on("rejected") {
+		t.Errorf("running %v, result %q, rejected %+v", v.running.Get(), v.result.Get(), v.rejected.Get())
+	}
+	v.finish(t.Context()) // Nothing to wait for.
+
+	a.begins(s)
+	a.translate(s, func(context.Context) (workspace.TranslateResult, error) { return workspace.TranslateResult{}, nil })
+	x.wait(func() bool { return !v.running.Get() && v.result.Get() != "what the last job did" })
+}
+
 func TestTranslateFails(t *testing.T) {
 	f := &fakeTranslator{on: func(_ context.Context, text string) (string, error) {
 		if text == "cherry" {

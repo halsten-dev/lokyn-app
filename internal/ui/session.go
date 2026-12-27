@@ -30,12 +30,16 @@ type session struct {
 	ctx     context.Context // Nil while no work is taken.
 	cancel  context.CancelFunc
 	running sync.WaitGroup
+	// launch starts a job. Tests replace it to have the job get ahead of who started it.
+	launch func(job func())
 }
 
 var sessions atomic.Int64
 
 func newSession(w *workspace.Workspace) *session {
-	return &session{id: sessions.Add(1), ws: w, root: w.Project().LocationPath, changed: make(chan struct{}, 1), stale: make(chan struct{}, 1)}
+	s := &session{id: sessions.Add(1), ws: w, root: w.Project().LocationPath, changed: make(chan struct{}, 1), stale: make(chan struct{}, 1)}
+	s.launch = s.running.Go
+	return s
 }
 
 // touch has the page show the state of the project again, soon. It never waits.
@@ -49,7 +53,8 @@ func signal(c chan struct{}) {
 }
 
 // run starts a job on its own goroutine, unless the project is being closed. The job must
-// end soon after its context does: leaving the project waits for it.
+// end soon after its context does: leaving the project waits for it. It can be ahead of the
+// caller, also at its end, so what it writes to must be set up before.
 func (s *session) run(job func(context.Context)) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -57,7 +62,7 @@ func (s *session) run(job func(context.Context)) bool {
 		return false
 	}
 	ctx := s.ctx
-	s.running.Go(func() { job(ctx) })
+	s.launch(func() { job(ctx) })
 	return true
 }
 

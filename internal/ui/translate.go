@@ -179,6 +179,12 @@ func (a *App) translate(s *session, job func(context.Context) (workspace.Transla
 	}
 	mine, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	// All of this before the job, which can be at its end before run returns.
+	lastResult, lastRejected, last := t.result.Get(), t.rejected.Get(), t.done
+	t.cancel, t.done = cancel, done
+	t.reset()
+	t.progress.Set(progress{})
+	t.running.Set(true)
 	if !s.run(func(ctx context.Context) {
 		defer close(done)
 		defer context.AfterFunc(ctx, cancel)()
@@ -198,12 +204,11 @@ func (a *App) translate(s *session, job func(context.Context) (workspace.Transla
 		a.post(func(ui *fluidui.UI) { ui.Announce(text) })
 	}) {
 		cancel()
-		return
+		t.cancel, t.done = nil, last
+		t.running.Set(false)
+		t.rejected.Set(lastRejected)
+		t.result.Set(lastResult)
 	}
-	t.cancel, t.done = cancel, done
-	t.reset()
-	t.progress.Set(progress{})
-	t.running.Set(true)
 }
 
 // translationPanel shows the job and then its result.
