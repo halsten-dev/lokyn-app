@@ -356,4 +356,42 @@ func TestRedoOfARenameRestoredWithoutItsKey(t *testing.T) {
 	must(t, w.RestoreDraft())
 	walk(t, w, func(bool) {})
 	requireTexts(t, w, corrected, "en=T fr=")
+
+	// It does ask once the code uses the key as something else.
+	for w.Undo() {
+	}
+	plural := fmt.Sprintf("lokyn.P(%q, 2)", corrected)
+	for _, code := range []string{source(plural), source(calls(corrected), plural)} {
+		write(t, root, files{"a.go": code})
+		rescan(t, w)
+		requireError(t, w.Redo(), ErrRenameOutdated)
+		requireTexts(t, w, typo, "en=T fr=")
+		if !w.CanRedo() {
+			t.Error("the step is gone")
+		}
+	}
+	for _, code := range []string{source(calls("a")), source(calls(corrected))} {
+		write(t, root, files{"a.go": code})
+		rescan(t, w)
+		must(t, w.Redo())
+		requireTexts(t, w, corrected, "en=T fr=")
+		w.Undo()
+	}
+}
+
+func TestRedoOfAPluralRenameRestoredWithoutItsKey(t *testing.T) {
+	plural := fmt.Sprintf("lokyn.P(%q, 2)", corrected)
+	root := newProject(t, files{"a.go": source(plural), "tr/en.json": `{"` + typo + `": {"One": "T", "Other": "Ts"}}`})
+	w := openDraft(t, root, t.TempDir())
+	must(t, w.ConfirmRename(typo, corrected, true))
+	write(t, root, files{"a.go": source(calls("a"))})
+	w = crash(t, w)
+	must(t, w.RestoreDraft())
+	w.Undo()
+	write(t, root, files{"a.go": source(calls(corrected))})
+	rescan(t, w)
+	requireError(t, w.Redo(), ErrRenameOutdated)
+	write(t, root, files{"a.go": source(plural)})
+	rescan(t, w)
+	must(t, w.Redo())
 }
